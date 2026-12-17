@@ -1,0 +1,1294 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Proxmox networking, drawn out</title>
+<meta name="claude:search" content="A cheat sheet for Proxmox VE networking: how physical NICs, bonds, Linux bridges, VLANs and guest tap/veth ports connect, which TCP/UDP ports Proxmox services use, and which changes apply live. Includes a command builder and four bash scripts for moving guest NICs between bridges or VLANs, applying host network changes with auto-rollback, and live-migrating guests between nodes without reboots. Styled like an infrastructure field guide with diagrams.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#ffffff,#121212);--ink:light-dark(#1b1b1b,#ececec);--mut:light-dark(#5d5d5d,#a6a6a6);--card:light-dark(#f6f4f1,#1c1c1c);--line:light-dark(#dcd6cf,#333);--or:light-dark(#c95f00,#ff8a1f);--band:#1f1f1f;--bink:#f3f3f3;--code:light-dark(#f2efe9,#0c0c0c);--ok:light-dark(#1f7a3d,#57c27a);--warn:light-dark(#9a5b00,#f0b04a);--no:light-dark(#b3261e,#ff7b72)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.55 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Space Grotesk",sans-serif;line-height:1.1;margin:0 0 12px}h2{font-size:clamp(26px,3.5vw,36px);margin-top:8px}h3{font-size:19px}
+.w{max-width:1240px;margin:0 auto;padding:0 16px}section{padding:44px 0;border-top:1px solid var(--line)}
+code,pre{font-family:"JetBrains Mono",ui-monospace,monospace;font-size:13.5px}code{overflow-wrap:anywhere}
+pre{background:var(--code);border:1px solid var(--line);border-radius:8px;padding:14px;margin:0;line-height:1.5;overflow-x:auto}
+pre,.scroll{overflow-x:auto}.scroll a{flex:none}html{scroll-padding-top:72px}
+table{border-collapse:collapse;width:100%}th,td{text-align:left;padding:9px 10px;border-bottom:1px solid var(--line);vertical-align:top}th{font-size:14px;color:var(--mut);font-weight:600}
+a{color:var(--or)}.lede{color:var(--mut);max-width:70ch;margin:0 0 24px}.c{color:var(--mut)}
+button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible{outline:3px solid var(--or);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+@media(max-width:600px){table{font-size:13px}.stack thead{display:none}.stack tr{display:grid;padding-block:10px}.stack td{display:flow-root;border:0;padding:3px 0;padding-inline-start:8em;text-align:start}.stack td::before{content:attr(data-l);float:inline-start;width:7.5em;margin-inline-start:-8em;white-space:normal;color:var(--mut)}.stack td:empty{display:none}}
+.dg{width:100%;height:auto;display:block;font:12px Inter,sans-serif}
+</style>
+<script>new MutationObserver(()=>{for(const c of document.querySelectorAll('.stack td:not([data-l])')){let i=0,p=c;while(p=p.previousElementSibling)i+=p.colSpan;c.dataset.l=c.closest('table').rows[0].cells[i]?.textContent||''}}).observe(document,{childList:true,subtree:true})</script>
+</head>
+<body>
+
+<style>
+.band{background:var(--band);color:var(--bink);padding:30px 0 36px}
+.band h1{font-size:clamp(32px,5vw,52px);margin-bottom:10px}.band h1 span{color:#ff8a1f}
+.band p{margin:0 0 18px;max-width:66ch;color:#cfcfcf}
+.nav{display:flex;gap:8px;margin:0 0 22px;padding-bottom:4px}
+.nav a{text-decoration:none;color:var(--bink);border:1.5px solid #555;border-radius:99px;padding:7px 14px;font-size:14px;font-weight:600;white-space:nowrap}.nav a:hover{border-color:#ff8a1f}
+@media(min-width:900px){.navwrap{position:sticky;top:0;z-index:5;background:var(--band)}}
+.hero .n rect{fill:#2b2b2b;stroke:#8a8a8a;stroke-width:1.5}
+.hero .g rect{fill:#2b2b2b;stroke:#f3f3f3;stroke-width:2}
+.hero .br rect{fill:#3a2410;stroke:#ff8a1f;stroke-width:2}
+.hero .t{text-anchor:middle;font-weight:600;fill:#f3f3f3}.hero .s{text-anchor:middle;font-size:11px;fill:#b5b5b5}
+.hero .ln{stroke:#9a9a9a;stroke-width:2;fill:none}.hero .tg{stroke:#ff8a1f;stroke-width:2;stroke-dasharray:6 4;fill:none}
+.hero .lab{font-size:11px;fill:#ff8a1f;font-weight:600;paint-order:stroke;stroke:#1f1f1f;stroke-width:5px;stroke-linejoin:round}
+figcaption{font-size:14px;color:#bdbdbd;margin-top:10px;max-width:80ch}
+</style>
+<header class="band" id="top">
+<div class="w">
+<h1>Proxmox networking, <span>drawn out</span></h1>
+<p>Every guest NIC is a port on a Linux bridge. Physical NICs (or a bond) are the bridge's uplink, VLAN tags are set per guest port, and almost all of it can be rewired while guests keep running.</p>
+</div>
+<div class="navwrap"><div class="w"><nav class="nav scroll"><a href="#ports">Port names</a><a href="#flows">Traffic flows</a><a href="#devices">Device types</a><a href="#configs">Bridge configs</a><a href="#iface">Interfaces options</a><a href="#convert">Linux → OVS</a><a href="#services">Service ports</a><a href="#live">Live or reboot</a><a href="#build">Command builder</a><a href="#scripts">Scripts</a><a href="#ref">Quick reference</a></nav></div></div>
+<div class="w">
+<figure>
+<svg class="dg hero" viewBox="0 0 800 430" role="img" aria-label="Five guests at the top connect through host-side ports to bridges. VM 101 uses tap101i0 with VLAN tag 20 on vmbr0. VM 102 has the firewall on, so its tap goes through fwbr102i0 and fwpr102p0 into vmbr0 with tag 30. Container 200 uses veth200i0 with tag 30. The host's management IP lives on vmbr0.10, VLAN 10. VM 103 sits on vmbr1, an internal bridge with no physical port. vmbr0's uplink is bond0, an LACP bond of eno1 and eno2, which runs to a switch trunk port.">
+<g class="g"><rect x="20" y="16" width="120" height="50" rx="6"/><text class="t" x="80" y="38">VM 101</text><text class="s" x="80" y="55">eth0 / ens18</text></g>
+<g class="g"><rect x="180" y="16" width="120" height="50" rx="6"/><text class="t" x="240" y="38">VM 102</text><text class="s" x="240" y="55">firewall=1</text></g>
+<g class="g"><rect x="340" y="16" width="120" height="50" rx="6"/><text class="t" x="400" y="38">CT 200</text><text class="s" x="400" y="55">LXC eth0</text></g>
+<g class="g"><rect x="500" y="16" width="120" height="50" rx="6"/><text class="t" x="560" y="38">Host (PVE)</text><text class="s" x="560" y="55">GUI :8006, SSH</text></g>
+<g class="g"><rect x="660" y="16" width="120" height="50" rx="6"/><text class="t" x="720" y="38">VM 103</text><text class="s" x="720" y="55">lab / NAT only</text></g>
+<path class="ln" d="M80 66V110M240 66V96M400 66V110M560 66V110M720 66V110"/>
+<g class="n"><rect x="20" y="110" width="120" height="34" rx="5"/><text class="t" x="80" y="132">tap101i0</text></g>
+<g class="n"><rect x="180" y="96" width="120" height="26" rx="5"/><text class="t" x="240" y="113">fwbr102i0</text></g>
+<g class="n"><rect x="180" y="128" width="120" height="26" rx="5"/><text class="t" x="240" y="145">fwpr102p0</text></g>
+<path class="ln" d="M240 122V128"/>
+<g class="n"><rect x="340" y="110" width="120" height="34" rx="5"/><text class="t" x="400" y="132">veth200i0</text></g>
+<g class="n"><rect x="500" y="110" width="120" height="34" rx="5"/><text class="t" x="560" y="132">vmbr0.10</text></g>
+<g class="n"><rect x="660" y="110" width="120" height="34" rx="5"/><text class="t" x="720" y="132">tap103i0</text></g>
+<path class="tg" d="M80 144V190M240 154V190M400 144V190M560 144V190"/>
+<path class="ln" d="M720 144V190"/>
+<text class="lab" x="88" y="172">tag 20</text><text class="lab" x="248" y="176">tag 30</text><text class="lab" x="408" y="172">tag 30</text><text class="lab" x="568" y="172">VLAN 10</text>
+<g class="br"><rect x="20" y="190" width="600" height="44" rx="6"/><text class="t" x="320" y="210">vmbr0</text><text class="s" x="320" y="226">Linux bridge, VLAN-aware (bridge-vids 2-4094)</text></g>
+<g class="br"><rect x="660" y="190" width="120" height="44" rx="6"/><text class="t" x="720" y="210">vmbr1</text><text class="s" x="720" y="226">bridge-ports none</text></g>
+<path class="ln" d="M320 234V264"/>
+<g class="n"><rect x="220" y="264" width="200" height="40" rx="5"/><text class="t" x="320" y="282">bond0</text><text class="s" x="320" y="297">802.3ad (LACP), layer3+4</text></g>
+<path class="ln" d="M280 304V330M360 304V330"/>
+<g class="n"><rect x="230" y="330" width="90" height="30" rx="5"/><text class="t" x="275" y="350">eno1</text></g>
+<g class="n"><rect x="320" y="330" width="90" height="30" rx="5"/><text class="t" x="365" y="350">eno2</text></g>
+<path class="tg" d="M275 360V384M365 360V384"/>
+<text class="lab" x="420" y="378">802.1Q trunk: VLANs 10, 20, 30</text>
+<g class="n"><rect x="200" y="384" width="240" height="34" rx="5"/><text class="t" x="320" y="406">Physical switch (LAG / port-channel)</text></g>
+<text class="s" x="720" y="262">Traffic stays on this host</text>
+<text class="s" x="720" y="277">unless the host routes / NATs it</text>
+</svg>
+<figcaption>Dashed orange = tagged traffic. Guests send plain untagged frames; the bridge adds the tag on the way out and strips it on the way in, the same job an access port does on a physical switch.</figcaption>
+</figure>
+</div>
+</header>
+
+<style>
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:28px}@media(max-width:900px){.two{grid-template-columns:minmax(0,1fr)}}
+.chain{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:0 0 22px}
+.chain span{background:var(--card);border:1.5px solid var(--line);border-radius:6px;padding:6px 10px;font:600 14px "JetBrains Mono",monospace}
+.chain b{color:var(--or)}
+</style>
+<section id="ports"><div class="w">
+<h2>Every name in <code>ip link</code> tells you where it plugs in</h2>
+<p class="lede">Proxmox names host-side interfaces after the guest ID and NIC number, so <code>tap101i0</code> is VM 101's <code>net0</code>. Read a frame's path from the wire up:</p>
+<div class="chain"><span>eno1</span><b>→</b><span>bond0</span><b>→</b><span>vmbr0</span><b>→</b><span>fwpr101p0</span><b>→</b><span>fwbr101i0</span><b>→</b><span>tap101i0</span><b>→</b><span>VM's ens18</span></div>
+<table class="stack">
+<thead><tr><th>Name</th><th>What it is</th><th>Created by</th></tr></thead>
+<tbody>
+<tr><td><code>eno1</code>, <code>enp3s0</code>, <code>nic0</code></td><td>Physical NIC. In a bridge it's just an uplink port, so it carries no IP of its own.</td><td>Kernel / udev (PVE 9 can pin names like <code>nic0</code>)</td></tr>
+<tr><td><code>bond0</code></td><td>Several NICs acting as one, for failover or LACP bandwidth.</td><td><code>/etc/network/interfaces</code></td></tr>
+<tr><td><code>vmbr0</code></td><td>Linux bridge, a software switch. Holds the host's IP when you're not using a VLAN subinterface.</td><td><code>/etc/network/interfaces</code></td></tr>
+<tr><td><code>vmbr0.10</code> / <code>vlan10</code></td><td>Host IP on one VLAN of a VLAN-aware bridge. Typical home for the management address.</td><td><code>/etc/network/interfaces</code></td></tr>
+<tr><td><code>tap&lt;ID&gt;i&lt;N&gt;</code></td><td>Host end of a VM's virtual NIC <code>netN</code>. Exists only while the VM runs.</td><td>qemu-server at VM start</td></tr>
+<tr><td><code>veth&lt;ID&gt;i&lt;N&gt;</code></td><td>Host end of a container's veth pair. The other end is <code>eth0</code> inside the CT.</td><td>pve-container at CT start</td></tr>
+<tr><td><code>fwbr&lt;ID&gt;i&lt;N&gt;</code></td><td>Tiny per-NIC bridge so iptables can filter that one guest port.</td><td>Only when the NIC has <code>firewall=1</code> (the older iptables firewall)</td></tr>
+<tr><td><code>fwpr&lt;ID&gt;p&lt;N&gt;</code> / <code>fwln&lt;ID&gt;i&lt;N&gt;</code></td><td>veth pair linking <code>fwbr</code> to <code>vmbr0</code>. The VLAN tag sits on <code>fwpr</code>, not the tap.</td><td>Same as above</td></tr>
+<tr><td><code>vmbr0v20</code></td><td>Helper bridge Proxmox builds when you tag a NIC on a bridge that is <em>not</em> VLAN-aware.</td><td>Automatically ("traditional" VLAN mode)</td></tr>
+<tr><td>VNet name, e.g. <code>lab30</code></td><td>SDN virtual network. Behaves like a bridge; its zone supplies the VLAN or VXLAN ID.</td><td>Datacenter › SDN</td></tr>
+</tbody></table>
+</div></section>
+
+<style>
+:root{--teal:light-dark(#0b7285,#4cc9d9);--tint:light-dark(#fdebd9,#3a2410);--host:light-dark(#e3f3e8,#16301f)}
+.fl{display:grid;gap:24px}.fx{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:32px;align-items:start}@media(max-width:900px){.fx{grid-template-columns:minmax(0,1fr)}}.fd{max-width:1060px}
+.fd{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:10px}
+.fd .dg{color:var(--ink)}
+.fd .f{fill:none;stroke:var(--mut);stroke-width:1.5;stroke-dasharray:3 4}.fd .fl2{font:700 13px "Space Grotesk",sans-serif;fill:var(--mut)}
+.fd .nd rect{fill:var(--bg);stroke:var(--mut);stroke-width:1.5}
+.fd .k-g rect{stroke:var(--ink);stroke-width:2}.fd .k-b rect{fill:var(--tint);stroke:var(--or);stroke-width:2}
+.fd .k-x rect{fill:var(--card);stroke:var(--ink);stroke-dasharray:5 3}.fd .k-h rect{fill:var(--host);stroke:var(--ok);stroke-width:1.5}
+.fd .dim{opacity:.4}
+.fd .t{text-anchor:middle;font-weight:600;fill:currentColor}.fd .k-b .t{text-anchor:start}.fd .s{text-anchor:middle;font-size:11px;fill:var(--mut)}
+.fd .ln{stroke:var(--mut);stroke-width:1.5;fill:none}.fd .tg{stroke:var(--mut);stroke-width:1.5;stroke-dasharray:4 3;fill:none}
+.fd .pa{stroke:var(--or);stroke-width:3;fill:none;stroke-linejoin:round}.fd .pa.alt{stroke:var(--teal)}
+.fd .mk circle{fill:var(--or);transition:r .15s}.fd .mk.alt circle{fill:var(--teal)}.fd .mk text{fill:#fff;font:700 11px Inter,sans-serif;text-anchor:middle}
+.fd .mk.on circle{r:14}.fd .pk{fill:var(--or)}.fd .pk.alt{fill:var(--teal)}
+.fd .lab{font-size:11px;font-weight:600;fill:var(--mut);paint-order:stroke;stroke:var(--card);stroke-width:5px;stroke-linejoin:round}
+.fd .lab.w{fill:var(--no)}
+.steps{list-style:none;padding:0;margin:0 0 18px;counter-reset:s}
+.steps li{display:grid;grid-template-columns:28px minmax(0,1fr);gap:10px;padding:7px 6px;border-radius:8px;cursor:default}
+.steps li:hover,.steps li.on{background:var(--card)}
+.steps li span{width:24px;height:24px;border-radius:50%;background:var(--or);color:#fff;font:700 12px/24px Inter,sans-serif;text-align:center}
+.steps li.alt span{background:var(--teal)}
+.fk{font-size:14px;color:var(--mut);margin:0 0 6px}.fk b{color:var(--ink)}
+.ul2{margin:0 0 14px;padding-left:20px;font-size:15px}.ul2 li{margin-bottom:4px}
+.legend{display:flex;flex-wrap:wrap;gap:16px;font-size:13px;color:var(--mut);margin:8px 4px 2px}
+.legend i{display:inline-block;width:22px;height:3px;vertical-align:middle;margin-right:6px;background:var(--or)}.legend i.a{background:var(--teal)}
+</style>
+<section id="flows"><div class="w">
+<h2>How traffic actually moves</h2>
+<p class="lede">Seven paths you'll hit in a homelab. Pick one to see the route a packet takes, step by step, and the <code>tcpdump</code> commands to watch it happen on your own node. Hover a step to find it on the diagram.</p>
+<div class="tabs" id="ftabs" role="group" aria-label="Traffic scenario"></div>
+<div class="fl">
+<div class="fd"><div id="fsvg"></div><div class="legend" id="flg"></div></div>
+<div class="fx"><div>
+<h3 id="fttl"></h3>
+<p class="fk" id="fsum"></p>
+<ol class="steps" id="fst"></ol></div><div>
+<p class="fk"><b>Use it for</b></p><ul class="ul2" id="fuse"></ul>
+<p class="fk"><b>Watch out for</b></p><ul class="ul2" id="fwo"></ul>
+</div></div>
+</div>
+<div class="cmdh" style="margin-top:22px"><h3 style="margin:0">Watch it live</h3><button class="copy" type="button" data-copy="ftr">Copy</button></div>
+<pre id="ftr"></pre>
+</div></section>
+
+<style>
+.ov .bx{cursor:pointer}.ov .bx rect{fill:var(--bg);stroke:var(--ink);stroke-width:1.5}.ov .bx.on rect{fill:var(--tint);stroke:var(--or);stroke-width:2.5}.ov .bx:hover rect{stroke:var(--or)}
+.ov .bx:focus-visible rect{stroke:var(--or);stroke-width:3}.ov .bx:focus{outline:none}
+.ov .t{text-anchor:middle;font:600 14px Inter,sans-serif;fill:currentColor}.ov .s{text-anchor:middle;font:12px "JetBrains Mono",monospace;fill:var(--mut)}
+.ov .hd{text-anchor:middle;font:700 15px "Space Grotesk",sans-serif;fill:currentColor}.ov .hs{text-anchor:middle;font-size:12px;fill:var(--mut)}
+.ov .cn{stroke:var(--mut);stroke-width:1.5;stroke-dasharray:4 3}.ov .rl{text-anchor:middle;font-size:11.5px;font-weight:600;fill:var(--mut);paint-order:stroke;stroke:var(--bg);stroke-width:5px}
+.ov .fam{fill:none;stroke:var(--line);stroke-width:1.5;rx:12}
+.ovw{max-width:900px;margin:0 0 26px;color:var(--ink)}
+.cmp th:not(:first-child),.cmp td:not(:first-child){width:40%}
+.dx{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:22px}@media(max-width:900px){.dx{grid-template-columns:minmax(0,1fr)}}
+.gui{display:inline-block;font-size:13px;font-weight:600;color:var(--or);border:1.5px solid var(--or);border-radius:99px;padding:2px 10px;margin:0 0 10px}
+</style>
+<section id="devices"><div class="w">
+<h2>Linux vs Open vSwitch: the six device types</h2>
+<p class="lede">These are the six entries under <b>Node › System › Network › Create</b>. Each Linux type has an OVS counterpart that does the same job. Click a box to open its diagram.</p>
+<div class="ovw"><svg class="dg ov" id="ovsvg" viewBox="0 0 800 250" role="group" aria-label="Device types in two columns. Linux Bridge pairs with OVS Bridge for switching, Linux Bond pairs with OVS Bond for link aggregation, and Linux VLAN pairs with OVS IntPort for giving the host an IP on a VLAN."></svg></div>
+<div class="scroll"><table class="stack cmp">
+<thead><tr><th></th><th>Linux (kernel)</th><th>Open vSwitch</th></tr></thead>
+<tbody id="cmp"></tbody></table></div>
+<div class="tabs" id="dtabs" role="group" aria-label="Device type" style="margin-top:30px"></div>
+<div class="fl">
+<div class="fd"><div id="dsvg"></div><div class="legend" id="dlg"></div></div>
+<div class="fx"><div>
+<span class="gui" id="dgui"></span>
+<h3 id="dttl"></h3>
+<p class="fk" id="dsum"></p>
+<ol class="steps" id="dst"></ol></div><div>
+<p class="fk"><b>Use it for</b></p><ul class="ul2" id="duse"></ul>
+<p class="fk"><b>Watch out for</b></p><ul class="ul2" id="dwo"></ul>
+</div></div>
+</div>
+<div class="dx">
+<div><div class="cmdh"><h3 style="margin:0">Config (/etc/network/interfaces)</h3><button class="copy" type="button" data-copy="dcfg">Copy</button></div><pre id="dcfg"></pre></div>
+<div><div class="cmdh"><h3 style="margin:0">Inspect it</h3><button class="copy" type="button" data-copy="dtr">Copy</button></div><pre id="dtr"></pre></div>
+</div>
+</div></section>
+
+<style>
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,360px),1fr));gap:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;display:flex;flex-direction:column;gap:10px}
+.card p{margin:0}.card ul{margin:0;padding-left:20px;color:var(--mut);font-size:15px}.card pre{font-size:12.5px}
+.use{font-size:14px;color:var(--mut)}
+</style>
+<section id="configs"><div class="w">
+<h2>Five bridge layouts cover most homelabs</h2>
+<p class="lede">All live in <code>/etc/network/interfaces</code>. Edit, then apply with <code>ifreload -a</code> (or the GUI's Apply Configuration, or <code>pve-net-apply.sh</code> below for a rollback safety net).</p>
+<div class="cards" id="cfgs"></div>
+</div></section>
+
+<style>
+.anat{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:24px;align-items:center;margin:0 0 26px}@media(max-width:900px){.anat{grid-template-columns:minmax(0,1fr)}}
+.anat pre{font-size:14px}.anat pre b{color:var(--or);font-weight:600}.anat ol{margin:0;padding-left:22px}.anat li{margin-bottom:6px}
+.flt{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:0 0 20px}
+.flt input{font:16px Inter,sans-serif;min-height:44px;padding:0 12px;border-radius:8px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);width:min(100%,420px)}
+.flt span{font-size:14px;color:var(--mut)}
+.ig{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:24px;align-items:start;padding:22px 0;border-top:1px solid var(--line)}@media(max-width:900px){.ig{grid-template-columns:minmax(0,1fr)}}
+.ig h3{margin-bottom:6px}.ig .use{margin:0 0 10px}.ig pre{font-size:12.5px}
+.ig[hidden],.ig tr[hidden]{display:none}
+@media(min-width:601px){.ig td:first-child code{white-space:nowrap}}
+.brk{margin:8px 0 0;padding-left:20px}.brk li{margin-bottom:6px}
+mark{background:var(--tint);color:inherit;border-radius:3px}
+</style>
+<section id="iface"><div class="w">
+<h2>Every option in /etc/network/interfaces</h2>
+<p class="lede">The file is a list of stanzas, and which options a stanza accepts depends on what kind of interface it is. Your node can print the full list for its own version: <code>ifquery --syntax-help</code>, or <code>man 5 ifupdown-addons-interfaces</code>.</p>
+<div class="anat">
+<pre><b>auto</b> vmbr0
+<b>iface</b> vmbr0 <b>inet</b> <b>static</b>
+    address 10.0.10.5/24
+    gateway 10.0.10.1
+    bridge-ports bond0
+    post-up echo up >> /tmp/net.log</pre>
+<ol>
+<li><code>auto</code>: bring it up at boot and on <code>ifreload -a</code>.</li>
+<li><code>iface</code> line: name, address family (<code>inet</code> / <code>inet6</code>), method.</li>
+<li>Indented lines: options, one per line, for this interface only.</li>
+<li>Hooks (<code>post-up</code> and friends) run shell commands at each stage.</li>
+</ol>
+</div>
+<p class="fk">ifupdown2 accepts hyphens or underscores (<code>bridge-ports</code> = <code>bridge_ports</code>). Proxmox writes hyphens, except for OVS options.</p>
+<div class="flt"><label for="iflt" class="fk" style="margin:0"><b>Filter options</b></label><input id="iflt" type="search" placeholder="e.g. mtu, vlan, lacp" autocomplete="off"><span id="ifn"></span></div>
+<div id="igs"></div>
+<h3 style="margin-top:26px">What usually breaks <code>ifreload -a</code></h3>
+<ul class="brk">
+<li>A NIC listed in <code>bridge-ports</code> or <code>bond-slaves</code> that also has an IP. Members must be <code>inet manual</code>; the IP goes on the bridge or a VLAN interface.</li>
+<li>Two <code>gateway</code> lines for the same address family anywhere in the file.</li>
+<li>Linux bridge/bond/VLAN and OVS on the same NIC.</li>
+<li>Hand-editing <code>interfaces</code> while GUI changes wait in <code>interfaces.new</code>. Apply or delete one first (<code>pve-net-apply.sh --use-pending</code> handles it).</li>
+<li>MTU set on the bridge but not on its bond or NICs. Every device in the chain needs it.</li>
+</ul>
+</div></section>
+
+<style>
+.cv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px;align-items:start}@media(max-width:900px){.cv{grid-template-columns:minmax(0,1fr)}}
+.cv textarea{width:100%;min-height:440px;font:13.5px/1.5 "JetBrains Mono",monospace;padding:14px;border-radius:8px;border:1.5px solid var(--line);background:var(--code);color:var(--ink);resize:vertical}
+.cv pre{min-height:440px;max-height:640px}
+.cvb{display:flex;gap:8px;flex-wrap:wrap}
+.notes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px;margin-top:22px}@media(max-width:900px){.notes{grid-template-columns:minmax(0,1fr)}}
+.notes ul{margin:0;padding-left:20px;font-size:15px}.notes li{margin-bottom:6px}
+#cvw li{color:var(--warn)}#cvw li code{color:var(--ink)}
+.plan{counter-reset:p;list-style:none;padding:0;margin:10px 0 0;display:grid;gap:10px}
+.plan li{display:grid;grid-template-columns:34px minmax(0,1fr);gap:12px;background:var(--card);border:1px solid var(--line);border-radius:10px;padding:12px 14px}
+.plan li::before{counter-increment:p;content:counter(p);width:28px;height:28px;border-radius:50%;background:var(--or);color:#fff;font:700 13px/28px Inter,sans-serif;text-align:center}
+.plan p{margin:0 0 6px}.plan pre{font-size:12.5px;padding:10px}
+</style>
+<section id="convert"><div class="w">
+<h2>Convert a Linux config to Open vSwitch</h2>
+<p class="lede">Paste your node's <code>/etc/network/interfaces</code> into the left box. The right side is the OVS version, rewritten as you type. Bridge names stay the same, so guest NIC configs (<code>bridge=vmbr0,tag=20</code>) need no changes.</p>
+<style>
+.grab{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:0 0 22px}
+.grab h3{margin-bottom:6px}.grab .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0 14px}
+.grab input{font:16px "JetBrains Mono",monospace;min-height:44px;padding:0 12px;border-radius:8px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink);width:min(100%,260px)}
+.grab .tabs{margin:0 0 10px}.grab .tabs button{min-height:40px;font-size:14px}
+</style>
+<div class="grab">
+<h3>Step 1: grab your current config</h3>
+<p class="fk" style="margin:0">Run one of these, then paste the output into the left box below. The conversion runs entirely in this page; nothing you paste is sent anywhere.</p>
+<div class="row"><label for="cvhost" class="fk" style="margin:0"><b>Node (for SSH)</b></label><input id="cvhost" value="root@pve1" autocomplete="off" spellcheck="false"></div>
+<div class="tabs" id="gtabs" role="group" aria-label="Where you run the command"></div>
+<div class="cmdh"><span class="fk" style="margin:0" id="gnote"></span><button class="copy" type="button" data-copy="cvget">Copy</button></div>
+<pre id="cvget"></pre>
+</div>
+<div class="cv">
+<div><div class="cmdh"><label for="cvin" class="fk" style="margin:0"><b>Linux (current)</b></label><div class="cvb"><button class="copy" type="button" id="cvex">Load example</button><button class="copy" type="button" id="cvclr">Clear</button></div></div>
+<textarea id="cvin" spellcheck="false" aria-label="Linux interfaces file"></textarea></div>
+<div><div class="cmdh"><span class="fk" style="margin:0"><b>Open vSwitch (converted)</b></span><button class="copy" type="button" data-copy="cvout">Copy</button></div>
+<pre id="cvout" aria-live="polite"></pre></div>
+</div>
+<div class="notes">
+<div><h3>What changed</h3><ul id="cvc"></ul></div>
+<div><h3>Check before applying</h3><ul id="cvw"></ul></div>
+</div>
+<h3 style="margin-top:30px">Copy-paste install, with backup</h3>
+<p class="lede" style="margin-bottom:14px">One block to paste into a root shell on the node (inside tmux, or on the console). It saves a backup before touching anything, stages the converted file, and writes a <code>revert.sh</code> next to the backup.</p>
+<div class="flt"><label class="fk" style="margin:0;display:flex;align-items:center;gap:10px;min-height:44px"><input type="checkbox" id="cvap" style="width:20px;height:20px"> <b>Also apply now</b>, with auto-revert after</label><input id="cvto" type="number" min="60" step="30" value="300" style="width:110px" aria-label="Auto-revert after seconds"><span>seconds unless you confirm</span></div>
+<div class="cv">
+<div><div class="cmdh"><span class="fk" style="margin:0"><b>Paste on the node</b></span><button class="copy" type="button" data-copy="cvsh">Copy</button></div><pre id="cvsh"></pre></div>
+<div><div class="cmdh"><span class="fk" style="margin:0"><b>Revert any time</b></span><button class="copy" type="button" data-copy="cvrv">Copy</button></div>
+<pre id="cvrv"># Newest backup (runs the revert.sh saved by the paste block)
+/root/net-backups/pre-ovs-latest/revert.sh
+
+# List every backup, then revert to a specific one
+ls -1d /root/net-backups/pre-ovs-*
+/root/net-backups/pre-ovs-2026-12-16_221500/revert.sh
+
+# By hand, if the script is gone
+cp -a /root/net-backups/pre-ovs-latest/interfaces /etc/network/interfaces
+rm -f /etc/network/interfaces.new
+ifreload -a
+
+# Cancel a pending auto-revert once you've confirmed access
+systemctl stop pve-net-rollback.timer</pre>
+<p class="fk" style="margin-top:12px"><b>What the backup folder holds:</b> the original <code>interfaces</code> (and any unapplied <code>interfaces.new</code>), the live <code>ip addr</code>, <code>ip route</code> and <code>bridge link</code> output, and <code>revert.sh</code>. Reverting takes you back to the Linux bridge; OVS can stay installed unused.</p></div>
+</div>
+<details class="sc" style="margin-top:16px"><summary>What a good run prints (sample)</summary><div class="in"><p>Each step gets a numbered banner. Look for <code>[ OK ]</code> on every line and <code>all checks passed</code> at the end. Any <code>[FAIL]</code> is counted in the summary, and a pre-flight failure stops it from applying.</p><pre>══════ 1/6  Backup  (pve1, 2026-12-16 22:15:00) ══════
+  [ OK ] interfaces saved: 38 lines, sha256 9158a7e28cf9a3b3
+  [ OK ] live state saved: ip-addr.txt, ip-route.txt, bridge-link.txt
+  [ OK ] pre-ovs-latest -&gt; /root/net-backups/pre-ovs-2026-12-16_221500
+
+══════ 2/6  Revert script ══════
+  [ OK ] revert script ready: /root/net-backups/pre-ovs-2026-12-16_221500/revert.sh
+
+══════ 3/6  Stage converted config ══════
+  [ OK ] interfaces.new written: 42 lines, 4 OVS stanzas
+  [ OK ] live config untouched so far
+
+══════ 4/6  Pre-flight ══════
+  [ OK ] openvswitch-switch installed: 3.1.0-2+deb12u1
+  [ OK ] ifupdown2 present
+  [info] gateway in new config: 10.0.10.1
+  [info] changes (backup -&gt; new):
+    (diff lines here)
+
+══════ 5/6  Apply  (auto-revert in 300s unless confirmed) ══════
+  [ OK ] auto-revert armed: fires in 300s
+  [ OK ] ifreload -a finished
+
+══════ 6/6  Validate ══════
+  [ OK ] bridge vmbr0 exists
+  [ OK ] bridge vmbr1 exists
+  [info] ovs-vsctl show:
+    Bridge vmbr0 ...
+  [info] addresses:
+    vlan10  UNKNOWN  10.0.10.5/24
+  [ OK ] default route: 10.0.10.1 dev vlan10
+  [ OK ] gateway 10.0.10.1 answers ping
+
+══════ Summary ══════
+  [info] backup: /root/net-backups/pre-ovs-2026-12-16_221500
+  [ OK ] all checks passed</pre></div></details>
+<h3 style="margin-top:30px">Cut over without rebooting guests</h3>
+<ol class="plan">
+<li><div><p><b>Move guests off this node.</b> Running guests stay attached to the old Linux bridge until they restart, so empty the node first.</p><pre>pve-live-migrate.sh pve2 --all --dry-run
+pve-live-migrate.sh pve2 --all</pre></div></li>
+<li><div><p><b>Install OVS while the network still works.</b></p><pre>apt update && apt install openvswitch-switch</pre></div></li>
+<li><div><p><b>Stage the new config</b> as the pending file, so the current one stays untouched until you apply.</p><pre>nano /etc/network/interfaces.new     # paste the converted config</pre></div></li>
+<li><div><p><b>Apply with the rollback timer,</b> from tmux or the node's console. Give yourself a longer window for this one.</p><pre>tmux new -s ovs
+pve-net-apply.sh --use-pending -t 300</pre></div></li>
+<li><div><p><b>Check it from a second session</b> before typing <code>keep</code>.</p><pre>ovs-vsctl show                 # bridge, bond and IntPorts present
+ovs-appctl bond/show bond0     # both links enabled
+ping -c3 10.0.10.1             # gateway reachable from the mgmt IP</pre></div></li>
+<li><div><p><b>Bring the guests back.</b> They plug into the OVS bridge on arrival, tags and all.</p><pre># on pve2, list only the guests you moved in step 1
+pve-live-migrate.sh pve1 101 102 200</pre></div></li>
+</ol>
+<p class="fk" style="margin-top:14px">Single node with nowhere to migrate to? Apply the change, then restart each guest (<code>qm reboot ID</code>, <code>pct reboot ID</code>) so its NIC re-attaches to OVS.</p>
+</div></section>
+
+<section id="services"><div class="w">
+<h2>Service ports to allow (and to lock down)</h2>
+<p class="lede">These are the TCP/UDP ports Proxmox's own services listen on. Management traffic should only be reachable from your admin VLAN; corosync and migration belong on their own network.</p>
+<div class="scroll"><table class="stack">
+<thead><tr><th>Port</th><th>Proto</th><th>Service</th><th>Who needs it</th></tr></thead>
+<tbody id="svc"></tbody></table></div>
+<p class="c" style="font-size:14px;margin-top:12px">Check what's actually listening on a node: <code>ss -tulpn | grep -E 'pve|corosync|ceph|kvm|sshd'</code></p>
+</div></section>
+
+<style>
+.pill{display:inline-block;border-radius:99px;padding:2px 10px;font-size:13px;font-weight:600;border:1.5px solid currentColor;white-space:nowrap}
+.p-ok{color:var(--ok)}.p-warn{color:var(--warn)}.p-no{color:var(--no)}
+</style>
+<section id="live"><div class="w">
+<h2>What applies live, and what still needs a restart</h2>
+<p class="lede">The Docker equivalent of <code>network connect/disconnect</code> is hot-plug: <code>qm set</code> and <code>pct set</code> rewire a running guest's NIC instantly, as long as the VM's Hotplug option includes Network (on by default).</p>
+<table class="stack">
+<thead><tr><th>Change</th><th>Live?</th><th>How</th></tr></thead>
+<tbody id="lv"></tbody></table>
+</div></section>
+
+<style>
+.tabs{display:flex;flex-wrap:wrap;gap:8px;margin:0 0 18px}
+.tabs button{font:600 15px Inter,sans-serif;min-height:44px;padding:0 16px;border-radius:8px;border:1.5px solid var(--line);background:var(--card);color:var(--ink);cursor:pointer}
+.tabs button[aria-pressed=true]{background:var(--or);border-color:var(--or);color:#fff}
+#bf{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr));gap:14px;margin-bottom:18px}
+#bf label{display:flex;flex-direction:column;gap:5px;font-size:14px;font-weight:600}
+#bf input:not([type=checkbox]),#bf select{font:16px Inter,sans-serif;min-height:44px;padding:0 10px;border-radius:8px;border:1.5px solid var(--line);background:var(--bg);color:var(--ink)}
+#bf .ck{flex-direction:row;align-items:center;gap:10px;min-height:44px}#bf .ck input{width:20px;height:20px}
+.cmdh{display:flex;justify-content:space-between;align-items:center;margin:0 0 8px}
+.copy{font:600 14px Inter,sans-serif;min-height:40px;padding:0 14px;border-radius:8px;border:1.5px solid var(--or);background:transparent;color:var(--or);cursor:pointer}
+.warn{color:var(--warn);font-size:14px;margin:10px 0 0;min-height:1em}
+</style>
+<section id="build"><div class="w">
+<h2>Command builder</h2>
+<p class="lede">Pick a job, fill in the blanks, copy the result. Each output shows the script call and the raw Proxmox command it runs.</p>
+<div class="tabs" id="btabs" role="group" aria-label="Builder job"></div>
+<form id="bf" autocomplete="off"></form>
+<div class="cmdh"><h3 style="margin:0">Commands</h3><button class="copy" type="button" data-copy="out">Copy</button></div>
+<pre id="out"></pre>
+<p class="warn" id="wn"></p>
+</div></section>
+
+<style>
+details.sc{border:1px solid var(--line);border-radius:10px;margin:0 0 14px;background:var(--card)}
+details.sc summary{cursor:pointer;padding:14px 16px;font-weight:600;list-style-position:inside}
+details.sc summary code{font-size:15px;color:var(--or)}
+details.sc .in{padding:0 16px 16px}details.sc p{margin:0 0 10px;color:var(--mut)}
+details.sc pre{max-height:520px}
+.install pre{margin-bottom:22px}
+</style>
+<section id="scripts"><div class="w">
+<h2>Four scripts for no-reboot changes</h2>
+<p class="lede">Copy them to <code>/usr/local/sbin/</code> on every node and <code>chmod +x</code>. Each one checks before it acts and supports a dry run, so try <code>--dry-run</code> first.</p>
+<div class="install"><pre># on each node, as root
+install -m 0755 pve-*.sh /usr/local/sbin/
+apt install tmux     # run pve-net-apply.sh inside tmux</pre></div>
+<div id="sl"></div>
+</div></section>
+
+<style>#ref td:first-child{font-weight:400}.res{padding-left:20px}.res li{margin-bottom:8px}footer{padding:28px 0;color:var(--mut);font-size:14px;border-top:1px solid var(--line)}</style>
+<section id="ref"><div class="w">
+<h2>Quick reference</h2>
+<div class="two">
+<div><h3>Inspect</h3><table class="stack"><thead><tr><th>Task</th><th>Command</th></tr></thead><tbody id="r1"></tbody></table></div>
+<div><h3>Change live</h3><table class="stack"><thead><tr><th>Task</th><th>Command</th></tr></thead><tbody id="r2"></tbody></table></div>
+</div>
+<h3 style="margin-top:32px">Resources</h3>
+<ul class="res">
+<li><a href="https://manpages.debian.org/testing/ifupdown2/ifupdown-addons-interfaces.5.en.html">ifupdown-addons-interfaces(5)</a> - every option ifupdown2 understands, by addon</li>
+<li><a href="https://pve.proxmox.com/wiki/Network_Configuration">Proxmox wiki: Network Configuration</a> - official reference for bridges, bonds, VLANs and the interfaces file</li>
+<li><a href="https://pve.proxmox.com/pve-docs/chapter-pve-firewall.html">Proxmox firewall docs</a> - includes the full table of ports Proxmox VE uses</li>
+<li><a href="https://pve.proxmox.com/pve-docs/chapter-pvesdn.html">Proxmox SDN docs</a> - zones and VNets, for when per-node bridges get unwieldy</li>
+<li><a href="https://pve.proxmox.com/pve-docs/qm.1.html">qm man page</a> - every <code>qm set</code> and <code>qm migrate</code> option</li>
+<li><a href="https://manpages.debian.org/testing/ifupdown2/ifreload.8">ifreload(8)</a> - the no-act and syntax-check flags the apply script uses</li>
+</ul>
+</div></section>
+<footer><div class="w">Written for PVE 8 and 9 with ifupdown2. Test changes on one node before rolling them across the cluster.</div></footer>
+
+<script>
+{
+const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=i=>document.getElementById(i);
+
+/* traffic flows */
+const GX=[30,200,370],px=i=>GX[i]+16,cx=i=>GX[i]+70;
+const G=(i,l,s,o)=>({k:'g',x:GX[i],y:40,w:140,h:48,l,s,...o});
+const PT=(i,l,o)=>({k:'p',x:GX[i],y:120,w:140,h:30,l,...o});
+const BR=(x,w,l)=>({k:'b',x,y:185,w,h:50,l});
+const NIC={k:'n',x:360,y:290,w:150,h:40,l:'eno1 / bond0',ty:15,tx:462};
+const SW={k:'x',x:580,y:290,w:180,h:40,l:'Switch',s:'trunk: VLAN 10, 20, 30',tx:695};
+const RT={k:'x',x:580,y:160,w:180,h:44,l:'Router / firewall',s:'routes VLANs, NAT',tx:695};
+const NET={k:'x',x:580,y:40,w:180,h:40,l:'Internet',tx:695};
+const HOST={k:'f',x:10,y:10,w:520,h:340,l:'pve1'};
+const UP=[[[435,235],[435,290]],[[510,310],[580,310]],[[700,290],[700,204]]].map(p=>({p})),TOP=[{p:[[700,160],[700,80]]}];
+const GL=(i,tag)=>[{p:[[cx(i),88],[cx(i),120]]},{p:[[cx(i),150],[cx(i),185]],d:!!tag,t:tag}];
+const OUT=[[376,224],[376,324],[596,324]];
+const FL={
+inet:{t:'VM to the internet',sum:'A tagged guest reaches the internet. The guest never sees a VLAN tag: the bridge adds it on the way out and strips it on the way back.',
+ n:[HOST,G(0,'VM 101','10.0.20.15'),PT(0,'tap101i0'),G(1,'VM 102','',{dim:1}),PT(1,'tap102i0',{dim:1}),G(2,'CT 200','',{dim:1}),PT(2,'veth200i0',{dim:1}),BR(30,480,'vmbr0 · VLAN-aware'),NIC,SW,RT,NET],
+ l:[...UP,...TOP,...GL(0,'tag 20')],
+ p:[{p:[[px(0),64],[px(0),224],...OUT,[596,62]]}],
+ m:[[1,px(0),104],[2,px(0),167],[3,376,262],[4,545,324],[5,596,182],[6,596,120]],
+ s:['VM sends a normal, untagged frame to its gateway <code>10.0.20.1</code>.','Frame enters <code>tap101i0</code>. Its PVID is 20, so the bridge files it under VLAN 20.','Leaves <code>eno1</code> with an 802.1Q tag: VLAN 20.','Switch carries it on the trunk to the router, still tagged 20.','Router receives it on its VLAN 20 interface, applies firewall rules, NATs to the WAN IP.','Reply comes back the same way; the bridge strips the tag before <code>tap101i0</code>.'],
+ use:['Any guest that needs its own VLAN and internet access.'],
+ wo:['The switch port must be a trunk that carries VLAN 20, and the router needs a VLAN 20 interface.','If the guest gets no DHCP lease, tcpdump <code>eno1</code> first: no tagged DHCP there means the bridge side is wrong; DHCP out but no reply means the switch or router is.'],
+ tr:['# Untagged at the guest port','tcpdump -ni tap101i0','','# Tagged on the wire (-e shows the 802.1Q header)','tcpdump -eni eno1 vlan 20','','# Confirm the port\'s VLAN (PVID 20, Egress Untagged)','bridge vlan show dev tap101i0']},
+same:{t:'VM to VM, same VLAN, same node',sum:'Two guests on the same VLAN and the same node talk entirely inside the bridge. Nothing touches the physical network.',
+ n:[HOST,G(0,'VM 101','10.0.30.11'),PT(0,'tap101i0'),G(1,'VM 102','10.0.30.12'),PT(1,'tap102i0'),G(2,'CT 200','VLAN 20',{dim:1}),PT(2,'veth200i0',{dim:1}),BR(30,480,'vmbr0 · VLAN-aware'),NIC,SW,RT],
+ l:[...UP,...GL(0,'tag 30'),...GL(1,'tag 30')],
+ p:[{p:[[px(0),64],[px(0),224],[px(1),224],[px(1),62]]}],
+ m:[[1,px(0),104],[2,px(0),167],[3,131,224],[4,px(1),167]],
+ lb:[{t:'Uplink never sees this traffic',x:445,y:272,a:'start',w:1}],
+ s:['VM 101 ARPs for <code>10.0.30.12</code>, then sends the frame.','Bridge files it under VLAN 30 (PVID of <code>tap101i0</code>).','Bridge looks up the MAC in its forwarding table. Floods, if unknown, go only to VLAN 30 ports.','Delivered to <code>tap102i0</code> untagged. Done, at memory speed.'],
+ use:['Chatty app-to-database traffic. It\'s fast and costs no uplink bandwidth.'],
+ wo:['Security: your router\'s firewall and IDS never see this east-west traffic. Use the Proxmox firewall or put the guests in different VLANs if they shouldn\'t trust each other.','A guest in promiscuous mode only sees its own VLAN, but MAC flooding attacks still work inside that VLAN.'],
+ tr:['# See the frames arrive at VM 102','tcpdump -ni tap102i0 host 10.0.30.11','','# The uplink stays silent for this pair','tcpdump -eni eno1 vlan 30 and host 10.0.30.11','','# Where the bridge learned each MAC','bridge fdb show br vmbr0 | grep -E "tap10[12]i0"']},
+route:{t:'VM to VM, different VLANs (hairpin)',sum:'Guests on different VLANs can be on the same node and still have to go out to the router and back. The packet crosses the uplink twice.',
+ n:[HOST,G(0,'VM 101','10.0.20.15'),PT(0,'tap101i0'),G(1,'VM 102','',{dim:1}),PT(1,'tap102i0',{dim:1}),G(2,'CT 200','10.0.30.5'),PT(2,'veth200i0'),BR(30,480,'vmbr0 · VLAN-aware'),NIC,SW,RT],
+ l:[...UP,...GL(0,'tag 20'),...GL(2,'tag 30')],
+ p:[{p:[[px(0),64],[px(0),224],...OUT,[596,186]]},{p:[[624,186],[624,316],[400,316],[400,62]],a:1}],
+ m:[[1,px(0),104],[2,px(0),167],[3,376,262],[4,596,245],[5,610,182],[6,624,262,1],[7,400,262,1],[8,400,167,1]],
+ s:['VM 101 sees <code>10.0.30.5</code> is off its subnet and sends to its gateway.','Bridge tags it VLAN 20.','Up the trunk, tagged 20.','Switch passes it to the router.','Router routes VLAN 20 to VLAN 30 and checks its inter-VLAN firewall rules.','Back down the same trunk, now tagged 30.','Arrives on <code>eno1</code> as VLAN 30.','Bridge strips the tag and delivers to <code>veth200i0</code>.'],
+ use:['Segmenting trust zones (lab, IoT, servers) while still letting the router\'s firewall decide what crosses.'],
+ wo:['Every byte crosses the uplink twice, so heavy inter-VLAN traffic halves your useful bandwidth.','If it fails, check the router first: inter-VLAN rules are default-deny on many firewalls (including UniFi zone setups).'],
+ tr:['# The same packet shows up twice on the wire: VLAN 20 out, VLAN 30 back','tcpdump -eni eno1 "vlan and host 10.0.30.5"','','# Guest-side view at each end','tcpdump -ni tap101i0 host 10.0.30.5','tcpdump -ni veth200i0 host 10.0.20.15']},
+nat:{t:'Isolated lab bridge with NAT',sum:'A bridge with no physical port. The host itself is the guest\'s router, and NATs it behind the host\'s own IP.',
+ n:[HOST,G(0,'VM 103','10.99.0.20'),PT(0,'tap103i0'),G(1,'VM 101','',{dim:1}),G(2,'CT 200','',{dim:1}),BR(30,170,'vmbr1 · no ports'),BR(220,290,'vmbr0'),{k:'h',x:30,y:290,w:170,h:40,l:'host: forward + NAT',ty:15},NIC,SW,RT,NET],
+ l:[...UP,...TOP,...GL(0),{p:[[115,235],[115,290]]},{p:[[200,310],[260,310],[260,235]]}],
+ p:[{p:[[px(0),64],[px(0),318],[236,318],[236,224],...OUT,[596,62]]}],
+ m:[[1,px(0),104],[2,px(0),262],[3,218,318],[4,376,262],[5,596,182],[6,596,120]],
+ lb:[{t:'no route in from the LAN',x:60,y:276,a:'start',w:1}],
+ s:['VM sends to its gateway <code>10.99.0.1</code>, which is the host\'s IP on <code>vmbr1</code>.','Host kernel routes it (<code>ip_forward=1</code>) toward its default route on <code>vmbr0</code>.','<code>MASQUERADE</code> rewrites the source from <code>10.99.0.20</code> to the host\'s LAN IP and records it in conntrack.','Leaves <code>eno1</code> as ordinary host traffic.','Router NATs it again (double NAT) to the WAN.','Replies match the conntrack entry and are translated back to the VM.'],
+ use:['Malware analysis, CTF boxes, throwaway test VMs: they get outbound internet but nothing on your LAN can start a connection to them.'],
+ wo:['Outbound is still open. For real malware work, add a host firewall rule dropping vmbr1 traffic to your LAN ranges, or remove the MASQUERADE lines entirely.','Guests need static IPs or a DHCP server (e.g. dnsmasq) on 10.99.0.0/24.'],
+ tr:['# Before NAT: lab addresses','tcpdump -ni vmbr1','','# After NAT: same flows, host\'s IP as source','tcpdump -ni vmbr0 not port 22 and not port 8006','','# Live translations (apt install conntrack)','conntrack -L -s 10.99.0.0/24','','# Hit counters on the NAT rule','iptables -t nat -L POSTROUTING -nv']},
+fw:{t:'Inbound through the Proxmox firewall',sum:'With firewall=1 on a NIC, Proxmox inserts a small per-NIC bridge so iptables can filter that one port. Rules run before the packet reaches the VM.',
+ n:[HOST,{k:'g',x:200,y:20,w:140,h:40,l:'VM 102',s:''},{k:'p',x:200,y:72,w:140,h:24,l:'tap102i0'},{k:'h',x:200,y:108,w:140,h:24,l:'fwbr102i0'},{k:'p',x:200,y:144,w:140,h:24,l:'fwpr102p0'},BR(30,480,'vmbr0 · VLAN-aware'),NIC,SW,{k:'x',x:580,y:160,w:180,h:44,l:'Client',s:'10.0.20.50 on VLAN 20',tx:695}],
+ l:[...UP,{p:[[270,60],[270,72]]},{p:[[270,96],[270,108]]},{p:[[270,132],[270,144]]},{p:[[270,168],[270,185]],d:1,t:'tag 20'}],
+ p:[{p:[[596,186],[596,316],[400,316],[400,224],[216,224],[216,44]]}],
+ m:[[1,596,245],[2,400,262],[3,320,224],[4,216,120],[5,216,84]],
+ lb:[{t:'rules run here',x:348,y:124,a:'start'}],
+ s:['Client on VLAN 20 connects to the VM; the switch sends it up the trunk tagged 20.','Arrives on <code>eno1</code>, tagged VLAN 20.','Bridge forwards it to <code>fwpr102p0</code>, the port that carries the VLAN tag when the firewall is on.','Inside <code>fwbr102i0</code>, iptables runs the Datacenter, node and VM rule sets. A DROP ends the trip here and gets logged.','Allowed packets cross to <code>tap102i0</code> and into the VM.'],
+ use:['East-west filtering between guests on the same VLAN, which the router can\'t see.','Per-VM allow lists without touching the router.'],
+ wo:['Three switches have to be on: Datacenter, node and the NIC\'s Firewall checkbox. Enabling the VM-level firewall on a running VM may need the NIC re-applied before fwbr appears.','The newer nftables firewall (proxmox-firewall) filters without fwbr bridges, so the chain of interfaces is shorter there.'],
+ tr:['# Is it on, and are rules compiled?','pve-firewall status','','# The VM\'s inbound chain and its hit counters (iptables firewall)','iptables -L tap102i0-IN -nv','','# Before vs after filtering','tcpdump -ni fwpr102p0 host 10.0.20.50   # reaches the firewall','tcpdump -ni tap102i0 host 10.0.20.50    # got through','','# Dropped packets (if logging is enabled on the rule)','tail -f /var/log/pve-firewall.log']},
+mig:{t:'Live migration between nodes',vb:460,sum:'The VM keeps running while its RAM streams to the other node. Then it pauses for milliseconds, resumes there, and tells the switch it moved.',
+ n:[{k:'f',x:10,y:10,w:370,h:350,l:'pve1'},{k:'f',x:420,y:10,w:370,h:350,l:'pve2'},
+  {k:'g',x:30,y:40,w:140,h:48,l:'VM 101',s:'running'},{k:'p',x:30,y:120,w:140,h:30,l:'tap101i0'},{k:'b',x:30,y:185,w:160,h:50,l:'vmbr0'},{k:'n',x:30,y:290,w:160,h:40,l:'eno1 · LAN',ty:15},{k:'h',x:210,y:120,w:150,h:30,l:'QEMU · 10.10.10.11'},{k:'n',x:210,y:290,w:150,h:40,l:'eno3 · migration',ty:15},
+  {k:'g',x:440,y:40,w:140,h:48,l:'VM 101',s:'incoming'},{k:'p',x:440,y:120,w:140,h:30,l:'tap101i0'},{k:'b',x:440,y:185,w:160,h:50,l:'vmbr0'},{k:'n',x:440,y:290,w:160,h:40,l:'eno1 · LAN',ty:15},{k:'h',x:620,y:120,w:150,h:30,l:'QEMU · 10.10.10.12'},{k:'n',x:620,y:290,w:150,h:40,l:'eno3 · migration',ty:15},
+  {k:'x',x:20,y:396,w:760,h:46,l:'Switch: guest VLANs + migration VLAN',ty:17}],
+ l:[{p:[[100,88],[100,120]]},{p:[[100,150],[100,185]],d:1},{p:[[110,235],[110,290]]},{p:[[110,330],[110,396]]},{p:[[285,150],[285,290]]},{p:[[285,330],[285,396]]},{p:[[170,64],[200,64],[285,120]]},
+  {p:[[510,88],[510,120]]},{p:[[510,150],[510,185]],d:1},{p:[[520,235],[520,290]]},{p:[[520,330],[520,396]]},{p:[[695,150],[695,290]]},{p:[[695,330],[695,396]]}],
+ p:[{p:[[170,64],[226,64],[226,432],[636,432],[636,64],[584,64]]},{p:[[456,64],[456,392]],a:1}],
+ m:[[1,198,64],[2,226,250],[3,330,432],[4,636,250],[5,608,64],[6,456,104,1],[7,456,360,1]],
+ s:['<code>qm migrate 101 pve2 --online</code>: pve2 starts an empty copy of the VM, paused and waiting.','pve1\'s QEMU streams RAM out of its migration IP on <code>eno3</code> (SSH tunnel by default, or TCP 60000-60050 in insecure mode).','Pages the VM changes while copying get re-sent in rounds until what\'s left is tiny.','pve2 receives the pages on its own migration IP.','VM pauses for milliseconds, the last pages and CPU state copy over, and it resumes on pve2. Same MAC, same IP.','pve2\'s QEMU sends RARP/announce frames from the VM\'s MAC out its <code>tap101i0</code>.','The switch moves that MAC to pve2\'s port, so traffic follows the VM. Open TCP sessions survive.'],
+ use:['Patching and rebooting a node with zero guest downtime.','Balancing load across nodes.'],
+ wo:['Both nodes need the same bridge names and the same VLANs allowed on their trunks, or the migration fails at the very end (pve-live-migrate.sh checks bridge names first).','Storage must be shared (Ceph, NFS) or you add <code>--with-local-disks</code>, which copies the disk too and takes much longer.','Different CPU generations: set the VM\'s CPU type to a common baseline (e.g. x86-64-v2-AES), not <code>host</code>.'],
+ tr:['# On pve1: watch RAM leave over the migration network','tcpdump -ni eno3 host 10.10.10.12 and port 22   # secure (default)','tcpdump -ni eno3 portrange 60000-60050         # insecure mode','','# On pve2: catch the MAC announcement after switchover','tcpdump -eni eno1 rarp or arp','','# Progress and downtime figures','qm migrate 101 pve2 --online   # prints RAM transferred and final downtime']},
+admin:{t:'Admin to the web GUI',sum:'The host is just another endpoint on the bridge. Its management IP lives on a VLAN subinterface, so only that VLAN reaches port 8006 directly.',
+ n:[HOST,G(0,'VM 101','VLAN 20',{dim:1}),PT(0,'tap101i0',{dim:1}),G(1,'CT 200','VLAN 30',{dim:1}),PT(1,'veth200i0',{dim:1}),{k:'h',x:370,y:40,w:140,h:48,l:'pveproxy',s:'TCP 8006 (TLS)',tx:458},PT(2,'vmbr0.10'),BR(30,480,'vmbr0 · VLAN-aware'),NIC,SW,{k:'x',x:580,y:160,w:180,h:44,l:'Admin laptop',s:'10.0.10.50 on VLAN 10',tx:695}],
+ l:[...UP,...GL(0,'tag 20'),...GL(1,'tag 30'),...GL(2,'VLAN 10')],
+ p:[{p:[[596,186],[596,316],[400,316],[400,62]]}],
+ m:[[1,596,245],[2,400,262],[3,400,167],[4,400,104]],
+ s:['Laptop on VLAN 10 opens <code>https://10.0.10.5:8006</code>; the switch sends it up the trunk tagged 10.','Arrives on <code>eno1</code> tagged VLAN 10.','Bridge hands VLAN 10 frames to <code>vmbr0.10</code>, which is the host\'s own network stack, not a guest.','<code>pveproxy</code> answers on 8006 over TLS.'],
+ use:['Keeping the management plane on its own VLAN, separate from every guest network.'],
+ wo:['A guest on VLAN 20 can still reach 8006 if the router allows VLAN 20 to VLAN 10. Block it there, and enable the Proxmox host firewall with an allow rule for your admin subnet only.','Never give a guest a NIC with tag 10: that puts it on your management network.'],
+ tr:['# Is pveproxy listening, and on which addresses?','ss -tlnp | grep 8006','','# Watch admin sessions arrive','tcpdump -ni vmbr0.10 port 8006','','# Who else is talking to the GUI (should be admin subnet only)','tcpdump -ni any port 8006 and not net 10.0.10.0/24']}
+};
+const RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
+let fsel='inet';
+const pd=p=>'M'+p.map(q=>q.join(' ')).join('L');
+const plen=p=>p.slice(1).reduce((a,q,i)=>a+Math.hypot(q[0]-p[i][0],q[1]-p[i][1]),0);
+function node(n){if(n.k=='f')return `<rect class="f" x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="10"/><text class="fl2" x="${n.x+n.w-10}" y="${n.y+20}" text-anchor="end">${n.l}</text>`;
+ const tx=n.tx!=null?n.tx:n.k=='b'?n.x+34:n.x+n.w/2,ty=n.ty!=null?n.y+n.ty:n.k=='b'?n.y+19:n.s?n.y+n.h/2-2:n.y+n.h/2+4;
+ return `<g class="nd k-${n.k}${n.dim?' dim':''}"><rect x="${n.x}" y="${n.y}" width="${n.w}" height="${n.h}" rx="6"/><text class="t" x="${tx}" y="${ty}">${n.l}</text>${n.s?`<text class="s" x="${tx}" y="${n.y+n.h/2+13}">${n.s}</text>`:''}</g>`}
+function svgOf(f,P){const H=f.vb||380;let s=`<svg class="dg" viewBox="0 0 800 ${H}" role="img" aria-label="${esc(f.t)}: ${esc(f.sum)}"><defs><marker id="${P}ah" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--or)"/></marker><marker id="${P}ah2" viewBox="0 0 10 10" refX="6" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10z" fill="var(--teal)"/></marker></defs>`;
+ s+=f.n.filter(n=>n.k=='f').map(node).join('');
+ s+=f.l.map(l=>`<path class="${l.d?'tg':'ln'}" d="${pd(l.p)}"/>${l.t?`<text class="lab" x="${l.p[0][0]+8}" y="${(l.p[0][1]+l.p[1][1])/2+4}">${l.t}</text>`:''}`).join('');
+ s+=f.n.filter(n=>n.k!='f').map(node).join('');
+ s+=f.p.map((p,i)=>`<path id="${P}p${i}" class="pa${p.a?' alt':''}" d="${pd(p.p)}" marker-end="url(#${P}${p.a?'ah2':'ah'})"/>`).join('');
+ if(!RM){let t0=0;s+=f.p.map((p,i)=>{const d=Math.max(2,plen(p.p)/150),b=t0;t0+=d;return {i,d,b,a:p.a}}).map((o,_,all)=>{const tot=all.reduce((a,x)=>a+x.d,0)+1;return `<circle class="pk${o.a?' alt':''}" r="5" opacity="0"><animateMotion dur="${tot}s" repeatCount="indefinite" keyPoints="0;0;1;1" keyTimes="0;${(o.b/tot).toFixed(3)};${((o.b+o.d)/tot).toFixed(3)};1" calcMode="linear"><mpath href="#${P}p${o.i}"/></animateMotion><animate attributeName="opacity" dur="${tot}s" repeatCount="indefinite" values="0;1;1;0;0" keyTimes="0;${(o.b/tot+.001).toFixed(3)};${((o.b+o.d)/tot).toFixed(3)};${Math.min(1,(o.b+o.d)/tot+.002).toFixed(3)};1"/></circle>`}).join('')}
+ s+=(f.lb||[]).map(l=>`<text class="lab${l.w?' w':''}" x="${l.x}" y="${l.y}" text-anchor="${l.a||'middle'}">${l.t}</text>`).join('');
+ s+=f.m.map(([n,x,y,a])=>`<g class="mk${a?' alt':''}" data-s="${n}"><circle cx="${x}" cy="${y}" r="10"/><text x="${x}" y="${y+4}">${n}</text></g>`).join('');
+ return s+'</svg>'}
+function drawFlow(){const f=FL[fsel];$('fsvg').innerHTML=svgOf(f,'f');
+ const alt=f.m.filter(m=>m[3]).map(m=>m[0]);
+ $('fttl').textContent=f.t;$('fsum').textContent=f.sum;
+ $('fst').innerHTML=f.s.map((x,i)=>`<li data-s="${i+1}" class="${alt.includes(i+1)?'alt':''}"><span>${i+1}</span><div>${x}</div></li>`).join('');
+ $('fuse').innerHTML=f.use.map(x=>`<li>${x}</li>`).join('');$('fwo').innerHTML=f.wo.map(x=>`<li>${x}</li>`).join('');
+ $('flg').innerHTML=f.p.some(p=>p.a)?(fsel=='mig'?'<span><i></i>RAM copy (migration network)</span><span><i class="a"></i>MAC announcement (guest network)</span>':'<span><i></i>Outbound leg</span><span><i class="a"></i>Return leg after routing</span>'):'<span><i></i>Packet path</span><span>Dashed gray = tagged link</span>';
+ $('ftr').innerHTML=hl(f.tr.join('\n'));
+ $('ftabs').innerHTML=Object.entries(FL).map(([k,v])=>`<button type="button" data-f="${k}" aria-pressed="${k==fsel}">${v.t}</button>`).join('')}
+$('ftabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b){fsel=b.dataset.f;drawFlow()}});
+const hov=(n)=>{document.querySelectorAll('#fsvg .mk,#fst li').forEach(e=>e.classList.toggle('on',e.dataset.s==n))};
+$('fst').addEventListener('mouseover',e=>{const li=e.target.closest('li');if(li)hov(li.dataset.s)});
+$('fst').addEventListener('mouseleave',()=>hov(''));
+$('fsvg').addEventListener('mouseover',e=>{const g=e.target.closest('.mk');hov(g?g.dataset.s:'')});
+
+/* device types */
+const SW2={k:'x',x:580,y:300,w:180,h:44,l:'Switch',s:'LAG / port-channel',tx:695};
+const F2={k:'f',x:10,y:10,w:520,h:370,l:'pve1'};
+const BONDNODES=(lab,sub,br)=>[F2,G(0,'VM 101','flow A'),PT(0,'tap101i0'),G(1,'VM 102','',{dim:1}),PT(1,'tap102i0',{dim:1}),G(2,'CT 200','flow B'),PT(2,'veth200i0'),BR(30,480,br),{k:'n',x:220,y:252,w:290,h:36,l:lab,s:sub,tx:310},{k:'n',x:220,y:310,w:130,h:32,l:'eno1'},{k:'n',x:380,y:310,w:130,h:32,l:'eno2'},SW2];
+const BONDLINKS=[...GL(0),...GL(2),{p:[[365,235],[365,252]]},{p:[[285,288],[285,310]]},{p:[[445,288],[445,310]]},{p:[[510,326],[580,326]]},{p:[[300,342],[300,366],[660,366],[660,344]]}];
+const BONDPATHS=[{p:[[px(0),64],[px(0),224],[236,224],[236,354],[640,354],[640,348]]},{p:[[px(2),64],[px(2),336],[576,336]],a:1}];
+const BONDMK=[[1,px(0),104],[2,236,270],[3,450,354],[4,px(2),104,1],[5,px(2),270,1],[6,545,336,1]];
+const DV={
+lbr:{t:'Linux Bridge',gui:'Create › Linux Bridge',sum:'A software switch in the kernel. Every guest NIC, and the physical uplink, is a port on it. It learns which MAC lives behind which port.',
+ n:[HOST,G(0,'VM 101','MAC …:01'),PT(0,'tap101i0'),G(1,'VM 102','MAC …:02'),PT(1,'tap102i0'),G(2,'CT 200','MAC …:03'),PT(2,'veth200i0'),BR(30,480,'vmbr0 · Linux bridge'),{...NIC,l:'eno1'},SW],
+ l:[...UP.slice(0,2),...GL(0),...GL(1),...GL(2)],
+ p:[{p:[[px(0),64],[px(0),224],[376,224],[376,324],[576,324]]},{p:[[62,64],[62,214],[216,214],[216,62]],a:1}],
+ m:[[1,px(0),104],[2,px(0),167],[3,300,224],[4,376,262],[5,216,167,1]],
+ lb:[{t:'MAC table (FDB) lives here',x:500,y:204,a:'end'}],
+ lg:['Frame to the LAN','Frame to a guest on the same bridge'],
+ s:['VM 101 sends a frame. It enters the bridge on port <code>tap101i0</code>.','The bridge records "MAC …:01 is behind tap101i0" in its forwarding database (FDB).','It looks up the destination MAC. Known behind <code>eno1</code> (say, the router)? Forward there only. Unknown? Flood to every port.','Out <code>eno1</code> to the switch. The reply comes straight back to tap101i0, because the bridge already learned it.','If the destination is VM 102 instead, the frame goes directly to <code>tap102i0</code> and never touches eno1.'],
+ use:['Almost every Proxmox setup. It\'s the installer default, has no extra daemon, and every Linux tool understands it.','Add <code>bridge-vlan-aware yes</code> and it handles per-guest VLAN tags too.'],
+ wo:['STP is off by default. Two uplinks into one bridge without a bond creates a loop that can take down your LAN.','An IP on the bridge itself is untagged management. Move it to a VLAN interface once you add VLANs.'],
+ cfg:`iface eno1 inet manual
+
+auto vmbr0
+iface vmbr0 inet static
+    address 192.168.1.10/24
+    gateway 192.168.1.1
+    bridge-ports eno1
+    bridge-stp off
+    bridge-fd 0
+    # optional: per-guest VLAN tags
+    bridge-vlan-aware yes
+    bridge-vids 2-4094`,
+ tr:['# Ports on the bridge and their state','bridge link show master vmbr0','','# Learned MACs (skip the bridge\'s own entries)','bridge fdb show br vmbr0 | grep -v permanent','','# Is it VLAN-aware? (1 = yes)','ip -d link show vmbr0 | grep -o "vlan_filtering [01]"','','# Watch frames flood vs. forward','tcpdump -eni vmbr0 arp']},
+lbond:{t:'Linux Bond',gui:'Create › Linux Bond',vb:400,sum:'Two or more NICs combined into one logical link. The bond picks one physical NIC per flow, so a cable or switch port can fail without dropping guests.',
+ n:BONDNODES('bond0','802.3ad · layer3+4 hash','vmbr0 · Linux bridge'),l:BONDLINKS,p:BONDPATHS,m:BONDMK,
+ lg:['Flow A (hashed to eno1)','Flow B (hashed to eno2)'],
+ s:['A connection from VM 101 crosses the bridge into <code>bond0</code>.','The bond hashes source/destination IP and port (<code>layer3+4</code>). This flow lands on <code>eno1</code>, and stays there so packets arrive in order.','Out eno1 to the switch, which sees both cables as one LAG.','A connection from CT 200 enters the same bond.','Different addresses, different hash: this one goes out <code>eno2</code>.','Both links carry traffic at once. If eno1 loses link, the bond notices within <code>miimon 100</code> ms and moves its flows to eno2.'],
+ use:['Surviving a cable, NIC or switch-port failure.','More total bandwidth when many guests talk at once.'],
+ wo:['One flow never exceeds one NIC\'s speed. A single file copy over 2×1 GbE still tops out at 1 Gb/s.','802.3ad needs a matching LAG on the switch. No managed switch? Use <code>active-backup</code>, which needs no switch config.','Avoid balance-rr, balance-alb and balance-tlb under a bridge: they confuse MAC learning on the switch.'],
+ cfg:`iface eno1 inet manual
+iface eno2 inet manual
+
+auto bond0
+iface bond0 inet manual
+    bond-slaves eno1 eno2
+    bond-miimon 100
+    bond-mode 802.3ad
+    bond-xmit-hash-policy layer3+4
+
+auto vmbr0
+iface vmbr0 inet manual
+    bridge-ports bond0
+    bridge-stp off
+    bridge-fd 0
+    bridge-vlan-aware yes
+    bridge-vids 2-4094`,
+ tr:['# Mode, LACP partner, and per-slave link state','cat /proc/net/bonding/bond0','','# Speed and link of each member','ethtool eno1 | grep -E "Speed|Link detected"','','# See flows split across the two links (two terminals)','tcpdump -ni eno1 -c 20','tcpdump -ni eno2 -c 20','','# Failover test: pull one cable, then re-check','grep -A3 "Slave Interface" /proc/net/bonding/bond0']},
+lvlan:{t:'Linux VLAN',gui:'Create › Linux VLAN',sum:'A sub-interface that adds and removes one VLAN tag. Use it to put the host on a VLAN, or to give each VLAN its own plain bridge (the "traditional" layout).',
+ n:[HOST,G(0,'VM 101','untagged'),PT(0,'tap101i0'),G(1,'CT 200','untagged'),PT(1,'veth200i0'),{k:'h',x:370,y:40,w:140,h:48,l:'Host IP',s:'10.0.10.5'},PT(2,'vlan10'),BR(30,140,'vmbr20'),BR(200,140,'vmbr30'),{k:'p',x:30,y:258,w:140,h:30,l:'eno1.20'},{k:'p',x:200,y:258,w:140,h:30,l:'eno1.30'},{k:'n',x:30,y:310,w:480,h:32,l:'eno1 (trunk, no IP)',tx:300,ty:13},{k:'x',x:580,y:306,w:180,h:40,l:'Switch',s:'trunk: VLAN 10, 20, 30',tx:695}],
+ l:[...GL(0),...GL(1),{p:[[440,88],[440,120]]},{p:[[100,235],[100,258]]},{p:[[270,235],[270,258]]},{p:[[100,288],[100,310]],d:1,t:'tag 20'},{p:[[270,288],[270,310]],d:1,t:'tag 30'},{p:[[440,150],[440,310]],d:1,t:'tag 10'},{p:[[510,326],[580,326]]}],
+ p:[{p:[[px(0),64],[px(0),336],[576,336]]}],
+ m:[[1,px(0),104],[2,px(0),210],[3,px(0),273],[4,300,336]],
+ s:['VM 101 sends an untagged frame.','<code>vmbr20</code> is a plain bridge. It knows nothing about VLANs: everything on it is VLAN 20 simply because of how it\'s wired.','<code>eno1.20</code> adds an 802.1Q tag with ID 20.','<code>eno1</code> sends the tagged frame up the trunk. Coming back, the kernel reads each tag and hands VLAN 30 frames to eno1.30 → vmbr30 → CT 200, tag removed.'],
+ use:['Giving the host an IP on a VLAN (management, Ceph, corosync) without a VLAN-aware bridge.','One bridge per VLAN, so a guest can only ever land on the VLAN its bridge carries.'],
+ wo:['One bridge per VLAN gets unwieldy past a handful of VLANs. A single VLAN-aware bridge scales better.','Don\'t mix styles on one NIC: if <code>eno1.20</code> is in a bridge, Proxmox refuses tag 20 on another bridge using eno1.','Both names work: <code>eno1.20</code>, or <code>vlan20</code> with <code>vlan-raw-device eno1</code>.'],
+ cfg:`iface eno1 inet manual
+
+# VLAN 20 gets its own plain bridge
+auto eno1.20
+iface eno1.20 inet manual
+
+auto vmbr20
+iface vmbr20 inet manual
+    bridge-ports eno1.20
+    bridge-stp off
+    bridge-fd 0
+
+# Host management IP on VLAN 10
+auto vlan10
+iface vlan10 inet static
+    address 10.0.10.5/24
+    gateway 10.0.10.1
+    vlan-raw-device eno1`,
+ tr:['# Every VLAN interface and its parent','cat /proc/net/vlan/config','','# VLAN ID of one interface','ip -d link show eno1.20 | grep -o "vlan protocol .* id [0-9]*"','','# Tagged on the parent, untagged on the sub-interface','tcpdump -eni eno1 vlan 20','tcpdump -ni eno1.20']},
+obr:{t:'OVS Bridge',gui:'Create › OVS Bridge',sum:'Open vSwitch\'s switch. A userspace daemon decides what to do with the first packet of each flow, then caches that decision in a fast kernel datapath for the rest.',
+ n:[HOST,G(0,'VM 101','tag=20'),PT(0,'tap101i0'),G(1,'VM 102','tag=30'),PT(1,'tap102i0'),{k:'h',x:370,y:40,w:150,h:48,l:'ovs-vswitchd',s:'+ ovsdb-server',tx:472},{k:'h',x:370,y:120,w:150,h:30,l:'OpenFlow',tx:472},BR(30,480,'vmbr0 · OVSBridge'),{...NIC,l:'eno1 · OVSPort'},SW],
+ l:[...UP.slice(0,2),...GL(0,'tag=20'),...GL(1,'tag=30'),{p:[[472,88],[472,120]]},{p:[[472,150],[472,185]]}],
+ p:[{p:[[px(0),64],[px(0),224],[376,224],[376,324],[576,324]]},{p:[[396,216],[396,62]],a:1},{p:[[424,62],[424,214]],a:1}],
+ m:[[1,px(0),104],[2,px(0),167],[3,300,224],[4,396,167,1],[5,424,104,1],[6,376,262]],
+ lb:[{t:'↑ the bridge is a kernel datapath (flow cache)',x:40,y:256,a:'start'}],
+ lg:['Packet path','First packet only: ask the daemon'],
+ s:['VM 101 sends a frame into <code>tap101i0</code>. In OVS that port is an access port with <code>tag=20</code>.','OVS treats the frame as VLAN 20 inside the bridge.','The kernel datapath checks its flow cache. The first packet of a new flow is a miss.','Miss: the packet goes up to <code>ovs-vswitchd</code> in userspace (an "upcall").','The daemon runs the OpenFlow rules (by default just <code>NORMAL</code>, an ordinary MAC-learning switch) and installs a cache entry in the kernel.','This packet and every later one in the flow are switched in the kernel and leave <code>eno1</code> tagged 20.'],
+ use:['Port mirroring: copy all traffic to an IDS VM (Security Onion, Suricata) with one command.','NetFlow, sFlow or IPFIX export for traffic analysis.','OpenFlow and SDN labs.'],
+ wo:['Needs <code>apt install openvswitch-switch</code>. If ovs-vswitchd stops, new flows stop.','Don\'t mix Linux bridges, bonds or VLANs with OVS on the same NIC; Proxmox warns this can cause loss of connectivity.','A mirror points at a tap device, so it disappears when that VM restarts. Re-create it after a reboot.'],
+ cfg:`# apt install openvswitch-switch
+
+auto eno1
+iface eno1 inet manual
+    ovs_type OVSPort
+    ovs_bridge vmbr0
+
+auto vmbr0
+iface vmbr0 inet manual
+    ovs_type OVSBridge
+    ovs_ports eno1 vlan10`,
+ tr:['# Bridges, ports and their VLAN tags','ovs-vsctl show','','# MAC table and cached kernel flows','ovs-appctl fdb/show vmbr0','ovs-appctl dpctl/dump-flows | head','','# OpenFlow rules (default: one NORMAL rule)','ovs-ofctl dump-flows vmbr0','','# SPAN: mirror everything on vmbr0 to an IDS VM\'s NIC (tap105i0)','ovs-vsctl -- --id=@p get port tap105i0 \\','  -- --id=@m create mirror name=span0 select-all=true output-port=@p \\','  -- set bridge vmbr0 mirrors=@m','ovs-vsctl clear bridge vmbr0 mirrors      # remove it']},
+obond:{t:'OVS Bond',gui:'Create › OVS Bond',vb:400,sum:'Same idea as a Linux bond, but the bond is a port inside the OVS bridge, and OVS does the hashing and LACP itself.',
+ n:BONDNODES('bond0 · OVSBond','balance-tcp + LACP','vmbr0 · OVSBridge'),l:BONDLINKS,p:BONDPATHS,m:BONDMK,
+ lg:['Flow A (hashed to eno1)','Flow B (hashed to eno2)'],
+ s:['A connection from VM 101 reaches the <code>bond0</code> port of the OVS bridge.','With <code>balance-tcp</code>, OVS hashes L3/L4 headers and picks <code>eno1</code> for this flow.','Out eno1 to the switch\'s LAG.','A connection from CT 200 reaches the same bond.','It hashes to <code>eno2</code>.','OVS exchanges LACP with the switch on both links. If one fails, its flows move to the survivor.'],
+ use:['Link redundancy and aggregate bandwidth on an OVS setup.','<code>balance-slb</code>: spreads by source MAC and VLAN with no switch config at all.'],
+ wo:['<code>balance-tcp</code> requires <code>lacp=active</code> and a LAG on the switch, or traffic won\'t flow.','Pick one: <code>active-backup</code>, <code>balance-slb</code> or <code>balance-tcp</code>. Never put an OVS bond on top of a Linux bond.'],
+ cfg:`iface eno1 inet manual
+iface eno2 inet manual
+
+auto bond0
+iface bond0 inet manual
+    ovs_type OVSBond
+    ovs_bridge vmbr0
+    ovs_bonds eno1 eno2
+    ovs_options bond_mode=balance-tcp lacp=active other_config:lacp-time=fast
+
+auto vmbr0
+iface vmbr0 inet manual
+    ovs_type OVSBridge
+    ovs_ports bond0 vlan10`,
+ tr:['# Which member carries which hash bucket, and link state','ovs-appctl bond/show bond0','','# LACP negotiation with the switch','ovs-appctl lacp/show bond0','','# Configured mode and LACP setting','ovs-vsctl list port bond0 | grep -E "bond_mode|lacp"']},
+oint:{t:'OVS IntPort',gui:'Create › OVS IntPort',sum:'An internal port on the OVS bridge that the host itself uses. Give it a VLAN tag and an IP, and the host is on that VLAN. It\'s the OVS version of vlan10 / vmbr0.10.',
+ n:[HOST,G(0,'VM 101','tag=20',{dim:1}),PT(0,'tap101i0',{dim:1}),G(1,'CT 200','tag=30',{dim:1}),PT(1,'veth200i0',{dim:1}),{k:'h',x:370,y:40,w:140,h:48,l:'Host stack',s:'GUI :8006, SSH',tx:458},{k:'p',x:370,y:120,w:140,h:30,l:'vlan10 · IntPort',tx:458},BR(30,480,'vmbr0 · OVSBridge'),{...NIC,l:'bond0 / eno1'},SW,{k:'x',x:580,y:160,w:180,h:44,l:'Admin laptop',s:'10.0.10.50 on VLAN 10',tx:695}],
+ l:[...UP,...GL(0,'tag=20'),...GL(1,'tag=30'),{p:[[440,88],[440,120]]},{p:[[440,150],[440,185]],d:1,t:'tag=10'}],
+ p:[{p:[[596,186],[596,316],[400,316],[400,62]]}],
+ m:[[1,596,245],[2,400,262],[3,400,167],[4,400,104]],
+ s:['Admin laptop on VLAN 10 connects; the switch sends it up the trunk tagged 10.','It enters the OVS bridge through <code>bond0</code> / <code>eno1</code>.','OVS delivers VLAN 10 frames to <code>vlan10</code>, an internal port with <code>tag=10</code>, and strips the tag.','<code>vlan10</code> is an ordinary Linux interface holding <code>10.0.10.5</code>, so pveproxy and SSH answer.'],
+ use:['Host IPs for management, corosync, Ceph or migration, each on its own VLAN, all over one bond.'],
+ wo:['Each IntPort must also be listed in the bridge\'s <code>ovs_ports</code> line, or it never comes up.','Corosync on the same bond as busy guest traffic can stall the cluster. Give it its own link if you can.'],
+ cfg:`auto vlan10
+iface vlan10 inet static
+    ovs_type OVSIntPort
+    ovs_bridge vmbr0
+    ovs_options tag=10
+    address 10.0.10.5/24
+    gateway 10.0.10.1
+
+# and list it on the bridge:
+#   ovs_ports bond0 vlan10`,
+ tr:['# Port type (internal) and tag','ovs-vsctl list interface vlan10 | grep type','ovs-vsctl get port vlan10 tag','','# Host IP on it','ip -br addr show vlan10','','# Traffic arriving untagged on the host side','tcpdump -ni vlan10 port 8006']}
+};
+const OVB=[['lbr','Linux Bridge','vmbr0 · bridge-ports',60,48],['lbond','Linux Bond','bond0 · bond-mode',60,118],['lvlan','Linux VLAN','eno1.20 / vlan10',60,188],['obr','OVS Bridge','ovs_type OVSBridge',460,48],['obond','OVS Bond','ovs_type OVSBond',460,118],['oint','OVS IntPort','ovs_type OVSIntPort',460,188]];
+const ROLES=[['switching',73],['link aggregation',143],['host IP on a VLAN',213]];
+const CMP=[['Install','Built in','apt install openvswitch-switch'],['Per-guest VLAN tags','VLAN-aware bridge','Always (port tag=)'],['Host IP on a VLAN','Linux VLAN (vlan10, vmbr0.10)','OVS IntPort'],['Bond modes','active-backup, 802.3ad, balance-xor and 4 more','active-backup, balance-slb, balance-tcp'],['Port mirroring (SPAN)','By hand with tc mirred','Built in: ovs-vsctl mirror'],['Flow export','None built in','NetFlow, sFlow, IPFIX'],['Inspect with','ip, bridge, /proc/net/bonding','ovs-vsctl, ovs-ofctl, ovs-appctl'],['Best for','Most homelabs','IDS mirroring, flow monitoring, OpenFlow labs']];
+$('cmp').innerHTML=CMP.map(([a,b,c])=>`<tr><td><b>${esc(a)}</b></td><td>${esc(b)}</td><td>${esc(c)}</td></tr>`).join('');
+let dsel='lbr';
+function drawDev(){const d=DV[dsel];
+ $('ovsvg').innerHTML=`<text class="hd" x="200" y="20">Linux</text><text class="hs" x="200" y="36">built into the kernel</text><text class="hd" x="600" y="20">Open vSwitch</text><text class="hs" x="600" y="36">openvswitch-switch package</text>`+ROLES.map(([r,y])=>`<path class="cn" d="M340 ${y}H460"/><text class="rl" x="400" y="${y+4}">${r}</text>`).join('')+OVB.map(([k,l,s,x,y])=>`<g class="bx${k==dsel?' on':''}" data-d="${k}" tabindex="0" role="button" aria-pressed="${k==dsel}" aria-label="${l}"><rect x="${x}" y="${y}" width="280" height="50" rx="8"/><text class="t" x="${x+140}" y="${y+21}">${l}</text><text class="s" x="${x+140}" y="${y+39}">${s}</text></g>`).join('');
+ $('dsvg').innerHTML=svgOf(d,'d');
+ const alt=d.m.filter(m=>m[3]).map(m=>m[0]);
+ $('dgui').textContent=d.gui;$('dttl').textContent=d.t;$('dsum').textContent=d.sum;
+ $('dst').innerHTML=d.s.map((x,i)=>`<li data-s="${i+1}" class="${alt.includes(i+1)?'alt':''}"><span>${i+1}</span><div>${x}</div></li>`).join('');
+ $('duse').innerHTML=d.use.map(x=>`<li>${x}</li>`).join('');$('dwo').innerHTML=d.wo.map(x=>`<li>${x}</li>`).join('');
+ $('dlg').innerHTML=d.lg?`<span><i></i>${d.lg[0]}</span><span><i class="a"></i>${d.lg[1]}</span>`:'<span><i></i>Packet path</span><span>Dashed gray = tagged link</span>';
+ $('dcfg').textContent=d.cfg;$('dtr').innerHTML=hl(d.tr.join('\n'));
+ $('dtabs').innerHTML=Object.entries(DV).map(([k,v])=>`<button type="button" data-d="${k}" aria-pressed="${k==dsel}">${v.t}</button>`).join('')}
+const pickDev=k=>{if(DV[k]){dsel=k;drawDev()}};
+$('dtabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b)pickDev(b.dataset.d)});
+$('ovsvg').addEventListener('click',e=>{const g=e.target.closest('.bx');if(g){pickDev(g.dataset.d);$('dtabs').scrollIntoView({behavior:RM?'auto':'smooth',block:'start'})}});
+$('ovsvg').addEventListener('keydown',e=>{const g=e.target.closest('.bx');if(g&&(e.key=='Enter'||e.key==' ')){e.preventDefault();pickDev(g.dataset.d);$('dtabs').querySelector('[aria-pressed=true]')?.focus()}});
+const dhov=n=>document.querySelectorAll('#dsvg .mk,#dst li').forEach(e=>e.classList.toggle('on',e.dataset.s==n));
+$('dst').addEventListener('mouseover',e=>{const li=e.target.closest('li');if(li)dhov(li.dataset.s)});
+$('dst').addEventListener('mouseleave',()=>dhov(''));
+$('dsvg').addEventListener('mouseover',e=>{const g=e.target.closest('.mk');dhov(g?g.dataset.s:'')});
+
+/* interfaces reference */
+const IFR=[
+{t:'Stanza keywords',u:'The lines that start and shape each block.',h:['Keyword','What it does'],r:[
+['auto <iface>','Bring it up at boot and on `ifreload -a`'],
+['allow-hotplug <iface>','Bring it up when the kernel detects the device'],
+['iface <name> inet <method>','IPv4. Methods: `manual` (up, no IP), `static`, `dhcp`, `loopback`'],
+['iface <name> inet6 <method>','IPv6. Methods: `manual`, `static`, `dhcp`, `auto` (SLAAC)'],
+['source <path>','Include more files. Proxmox SDN uses `/etc/network/interfaces.d/sdn`']],
+x:`auto lo
+iface lo inet loopback
+
+iface eno1 inet manual
+
+auto vmbr0
+iface vmbr0 inet static
+    address 192.168.1.10/24
+    gateway 192.168.1.1
+    bridge-ports eno1
+
+iface vmbr0 inet6 static
+    address 2001:db8::10/64
+    gateway 2001:db8::1
+
+source /etc/network/interfaces.d/*`},
+{t:'Any interface',u:'Work on NICs, bridges, bonds and VLANs alike. DNS is not set here: use Node › System › DNS.',h:['Option','Example','Notes'],r:[
+['address','10.0.10.5/24','CIDR form. Repeat the line for extra IPs'],
+['gateway','10.0.10.1','One default gateway per address family'],
+['mtu','9000','Set it on every device in the chain (NIC, bond, bridge)'],
+['hwaddress','ether BC:24:11:00:00:01','Override the MAC'],
+['link-speed','1000','Force NIC speed via ethtool'],
+['link-duplex','full','Force duplex via ethtool'],
+['link-autoneg','off','Turn off auto-negotiation'],
+['pre-up','pre-up ethtool -K eno1 gro off','Runs before the interface comes up'],
+['up / post-up','post-up ip route add 10.9.0.0/24 via 10.0.10.254','Runs after it is up'],
+['pre-down / down','pre-down echo going down','Runs before it goes down'],
+['post-down','post-down ip route del 10.9.0.0/24','Runs after it is down']],
+x:`auto eno2
+iface eno2 inet static
+    address 10.10.10.11/24
+    mtu 9000
+    link-speed 10000
+    link-duplex full
+    post-up   ip route add 10.9.0.0/24 via 10.10.10.254
+    post-down ip route del 10.9.0.0/24 via 10.10.10.254`},
+{t:'Linux bridge',u:'Options for vmbrX bridges.',h:['Option','Values','What it does'],r:[
+['bridge-ports','eno1, bond0, none','Uplink port(s). `none` = internal-only bridge'],
+['bridge-stp','on / off','Spanning tree. Leave off unless you have redundant paths'],
+['bridge-fd','0','Forwarding delay (s). Only matters with STP on'],
+['bridge-vlan-aware','yes / no','Each guest NIC can carry its own VLAN tag'],
+['bridge-vids','2-4094 or 10 20 30','VLANs allowed through (VLAN-aware only)'],
+['bridge-pvid','1','Untagged VLAN on the bridge\'s ports'],
+['bridge-mcsnoop','0 / 1','IGMP snooping. Set 0 if mDNS or multicast acts up'],
+['bridge-ageing','300','Seconds a learned MAC stays in the table']],
+x:`auto vmbr0
+iface vmbr0 inet manual
+    bridge-ports bond0
+    bridge-stp off
+    bridge-fd 0
+    bridge-vlan-aware yes
+    bridge-vids 2-4094
+    bridge-mcsnoop 0`},
+{t:'Linux bond',u:'Options for bondX. Each member NIC also needs its own `iface ethX inet manual` line.',h:['Option','Values','What it does'],r:[
+['bond-slaves','eno1 eno2','Member NICs'],
+['bond-mode','active-backup, 802.3ad, balance-xor, balance-rr, balance-tlb, balance-alb, broadcast','Use active-backup or 802.3ad under a bridge'],
+['bond-miimon','100','Link check interval (ms)'],
+['bond-xmit-hash-policy','layer2, layer2+3, layer3+4','How flows spread across links. layer3+4 suits many guests'],
+['bond-lacp-rate','slow / fast','LACP heartbeat every 30 s or every 1 s'],
+['bond-primary','eno1','Preferred link in active-backup'],
+['bond-min-links','1','Bond goes down below this many links'],
+['bond-updelay / bond-downdelay','200','Wait (ms) before trusting a link change']],
+x:`iface eno1 inet manual
+iface eno2 inet manual
+
+auto bond0
+iface bond0 inet manual
+    bond-slaves eno1 eno2
+    bond-mode 802.3ad
+    bond-miimon 100
+    bond-xmit-hash-policy layer3+4
+    bond-lacp-rate fast`},
+{t:'Linux VLAN',u:'Sub-interfaces that add and remove one tag.',h:['Option','Example','What it does'],r:[
+['name: eno1.20 / vmbr0.20','','VLAN ID and parent come from the name, no options needed'],
+['vlan-raw-device','eno1','Parent device, for names like vlan20 or mgmt'],
+['vlan-id','20','VLAN ID for custom names'],
+['vlan-protocol','802.1ad','Outer tag for QinQ (default 802.1q)']],
+x:`auto vlan10
+iface vlan10 inet static
+    address 10.0.10.5/24
+    gateway 10.0.10.1
+    vlan-raw-device eno1
+
+# or, on a VLAN-aware bridge:
+auto vmbr0.10
+iface vmbr0.10 inet static
+    address 10.0.10.5/24
+    gateway 10.0.10.1`},
+{t:'Open vSwitch',u:'Needs `apt install openvswitch-switch`. OVS options use underscores.',h:['Option','Used on','Example'],r:[
+['ovs_type','all','OVSBridge, OVSPort, OVSBond, OVSIntPort'],
+['ovs_ports','bridge','bond0 vlan10 (list every port and IntPort)'],
+['ovs_bridge','port, bond, IntPort','vmbr0'],
+['ovs_bonds','bond','eno1 eno2'],
+['ovs_options','any','tag=10 · trunks=10,20 · bond_mode=balance-tcp lacp=active'],
+['ovs_mtu','any','9000'],
+['ovs_extra','any','Raw ovs-vsctl arguments for anything else']],
+x:`auto bond0
+iface bond0 inet manual
+    ovs_type OVSBond
+    ovs_bridge vmbr0
+    ovs_bonds eno1 eno2
+    ovs_options bond_mode=balance-tcp lacp=active
+
+auto vmbr0
+iface vmbr0 inet manual
+    ovs_type OVSBridge
+    ovs_ports bond0 vlan10
+
+auto vlan10
+iface vlan10 inet static
+    ovs_type OVSIntPort
+    ovs_bridge vmbr0
+    ovs_options tag=10
+    address 10.0.10.5/24
+    gateway 10.0.10.1`}
+];
+const md=t=>esc(t).replace(/`([^`]+)`/g,'<code>$1</code>');
+$('igs').innerHTML=IFR.map((g,i)=>`<div class="ig" id="ig${i}"><div><h3>${esc(g.t)}</h3><p class="use">${md(g.u)}</p><table class="stack"><thead><tr>${g.h.map(x=>`<th>${x}</th>`).join('')}</tr></thead><tbody>${g.r.map(r=>`<tr>${r.map((c,j)=>`<td>${j==0?`<code>${esc(c)}</code>`:md(c)}</td>`).join('')}</tr>`).join('')}</tbody></table></div><div><div class="cmdh"><span class="fk" style="margin:0">Example</span><button class="copy" type="button" data-copy="igx${i}">Copy</button></div><pre id="igx${i}">${esc(g.x)}</pre></div></div>`).join('');
+const total=IFR.reduce((a,g)=>a+g.r.length,0);
+function fltr(){const q=$('iflt').value.trim().toLowerCase();let n=0;
+ IFR.forEach((g,i)=>{const box=$('ig'+i);let k=0;box.querySelectorAll('tbody tr').forEach(tr=>{const hit=!q||tr.textContent.toLowerCase().includes(q)||g.t.toLowerCase().includes(q);tr.hidden=!hit;if(hit)k++});box.hidden=!k;n+=k});
+ $('ifn').textContent=q?`${n} of ${total} options`:`${total} options`}
+$('iflt').addEventListener('input',fltr);fltr();
+
+/* linux -> ovs converter */
+const LX_EX=`auto lo
+iface lo inet loopback
+
+iface eno1 inet manual
+
+iface eno2 inet manual
+
+auto eno3
+iface eno3 inet static
+    address 10.10.10.11/24
+    mtu 9000
+#migration network
+
+auto bond0
+iface bond0 inet manual
+    bond-slaves eno1 eno2
+    bond-miimon 100
+    bond-mode 802.3ad
+    bond-xmit-hash-policy layer3+4
+    bond-lacp-rate fast
+
+auto vmbr0
+iface vmbr0 inet manual
+    bridge-ports bond0
+    bridge-stp off
+    bridge-fd 0
+    bridge-vlan-aware yes
+    bridge-vids 2-4094
+
+auto vmbr0.10
+iface vmbr0.10 inet static
+    address 10.0.10.5/24
+    gateway 10.0.10.1
+#management
+
+auto vmbr1
+iface vmbr1 inet static
+    address 10.99.0.1/24
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+    post-up   iptables -t nat -A POSTROUTING -s 10.99.0.0/24 -o vmbr0.10 -j MASQUERADE
+    post-down iptables -t nat -D POSTROUTING -s 10.99.0.0/24 -o vmbr0.10 -j MASQUERADE
+
+source /etc/network/interfaces.d/*`;
+const HOOK=/^(pre-up|up|post-up|pre-down|down|post-down)$/;
+function l2o(txt){
+ const IF=[],AUTO=new Set(),SRC=[],TOP=[],ch=[],wn=[];let cur=null;
+ for(const raw of txt.replace(/\r/g,'').split('\n')){const t=raw.trim();if(!t)continue;let m;
+  if(/^\s/.test(raw)&&cur){if(t[0]=='#'){cur.c.push(t);continue}m=t.match(/^(\S+)\s*(.*)$/);let k=m[1];if(!k.startsWith('ovs'))k=k.replace(/_/g,'-');cur.o.push([k,m[2]]);continue}
+  if(m=t.match(/^(auto|allow-\S+)\s+(.+)$/)){m[2].split(/\s+/).forEach(n=>AUTO.add(n));if(m[1]!='auto')ch.push(`<code>${esc(m[1])}</code> lines treated as <code>auto</code>`);cur=null;continue}
+  if(m=t.match(/^iface\s+(\S+)\s+(inet6?)\s+(\S+)/)){cur={n:m[1],f:m[2],me:m[3],o:[],c:[]};IF.push(cur);continue}
+  if(/^source/.test(t)){SRC.push(t);cur=null;continue}
+  if(t[0]=='#'&&cur){cur.c.push(t);continue}
+  TOP.push(t);cur=null}
+ if(!IF.length)return {txt:'',ch:[],wn:['Paste an interfaces file to convert.']};
+ const C=x=>`<code>${esc(x)}</code>`;
+ const by=n=>IF.filter(s=>s.n==n),has=n=>IF.some(s=>s.n==n);
+ const opt=(s,k)=>{const x=s&&s.o.find(o=>o[0]==k);return x?x[1]:null};
+ const any=(n,k)=>{for(const s of by(n)){const v=opt(s,k);if(v!=null)return v}return null};
+ const names=[...new Set(IF.map(s=>s.n))];
+ const bridges=names.filter(n=>any(n,'bridge-ports')!=null);
+ const bonds=new Set(names.filter(n=>any(n,'bond-slaves')!=null));
+ const vlanOf=n=>{const raw=any(n,'vlan-raw-device');if(raw){const id=any(n,'vlan-id')||(n.match(/(\d+)$/)||[])[1];return id?{p:raw,id}:null}const m=n.match(/^(.+)\.(\d+)$/);return m?{p:m[1],id:m[2]}:null};
+ const portsOf=b=>(any(b,'bridge-ports')||'').split(/\s+/).filter(p=>p&&p!='none');
+ const owner={};bridges.forEach(b=>portsOf(b).forEach(p=>owner[p]=b));
+ const trunks=v=>{if(!v)return '';const t=v.trim();if(/^(1|2)-4094$/.test(t))return '';const ids=[];for(const part of t.split(/[\s,]+/)){const m=part.match(/^(\d+)(?:-(\d+))?$/);if(!m)continue;const a=+m[1],z=+(m[2]||m[1]);if(z-a>200){wn.push(`${C('bridge-vids '+part)} is too large a range to list; OVS will trunk every VLAN on the uplink.`);return ''}for(let i=a;i<=z;i++)ids.push(i)}return ids.join(',')};
+ const conv=[],memberOf={},grp={},ren={},force=new Set();
+ bridges.forEach(b=>{const vp=portsOf(b).filter(p=>vlanOf(p));
+  if(vp.length){wn.push(`${C(b)} uses ${vp.map(C).join(', ')} as its port (one bridge per VLAN). Not converted: in OVS, put the parent NIC in one bridge and set the VLAN tag on each guest NIC instead.`);return}
+  conv.push(b)});
+ for(const b of conv){
+  const g=[],ports=portsOf(b),bs0=by(b),aware=/yes|on|1/.test(any(b,'bridge-vlan-aware')||''),tr=aware?trunks(any(b,'bridge-vids')):'';
+  const mem=new Set([b]);
+  for(const p of ports){
+   if(bonds.has(p)){const sl=(any(p,'bond-slaves')||'').split(/\s+/).filter(Boolean),bs=by(p)[0],mode=opt(bs,'bond-mode')||'balance-rr',rate=opt(bs,'bond-lacp-rate')||'';
+    sl.forEach(x=>{if(has(x))by(x).forEach(y=>g.push([x,y.f,y.me,y.o.filter(o=>!/^bond-/.test(o[0])),y.c]));else g.push([x,'inet','manual',[],[]]);mem.add(x)});
+    const oo=[];
+    if(/802\.3ad|^4$/.test(mode)){oo.push('bond_mode=balance-tcp','lacp=active');if(/fast|^1$/.test(rate))oo.push('other_config:lacp-time=fast');ch.push(`${C(p)}: 802.3ad → ${C('balance-tcp lacp=active')}. The switch LAG stays as it is.`)}
+    else if(/active-backup|^1$/.test(mode)){oo.push('bond_mode=active-backup');ch.push(`${C(p)}: active-backup → ${C('bond_mode=active-backup')}`)}
+    else if(/broadcast|^3$/.test(mode)){oo.push('bond_mode=active-backup');wn.push(`${C(p)}: broadcast mode has no OVS equivalent; set to active-backup.`)}
+    else{oo.push('bond_mode=balance-slb');wn.push(`${C(p)}: ${C(mode)} has no OVS equivalent; set to balance-slb, which needs no switch config. If the switch has a static LAG for these ports, remove it.`)}
+    if(tr)oo.push('trunks='+tr);
+    const o=[['ovs_type','OVSBond'],['ovs_bridge',b],['ovs_bonds',sl.join(' ')]],mt=opt(bs,'mtu');if(mt)o.push(['ovs_mtu',mt]);o.push(['ovs_options',oo.join(' ')]);
+    const dr=bs.o.filter(x=>/^bond-/.test(x[0])&&!['bond-slaves','bond-mode','bond-lacp-rate'].includes(x[0])).map(x=>x[0]);
+    if(dr.length)ch.push(`${C(p)}: dropped ${dr.map(C).join(', ')} (OVS uses carrier detection and its own hashing)`);
+    bs.o.filter(x=>HOOK.test(x[0])).forEach(x=>o.push(x));
+    if(bs.o.some(x=>x[0]=='address'))wn.push(`${C(p)} had an IP. A bond inside a bridge can't hold one; it was dropped. Put it on ${C(b)} or a VLAN IntPort.`);
+    g.push([p,'inet','manual',o,bs.c]);mem.add(p);force.add(p)}
+   else{const ps=by(p)[0],o=[['ovs_type','OVSPort'],['ovs_bridge',b]],mt=opt(ps,'mtu');if(mt)o.push(['ovs_mtu',mt]);if(tr)o.push(['ovs_options','trunks='+tr]);
+    if(ps)ps.o.filter(x=>HOOK.test(x[0])).forEach(x=>o.push(x));
+    if(ps&&ps.o.some(x=>x[0]=='address'))wn.push(`${C(p)} had an IP while being a bridge port; dropped.`);
+    g.push([p,'inet','manual',o,ps?ps.c:[]]);mem.add(p);force.add(p);ch.push(`${C(p)}: bridge port → ${C('OVSPort')}`)}
+   names.filter(n=>{const v=vlanOf(n);return v&&v.p==p&&owner[n]&&!conv.includes(owner[n])}).forEach(n=>wn.push(`${C(p)} is now an OVS port, but ${C(n)} (a VLAN on it) still feeds Linux bridge ${C(owner[n])}. Linux and OVS can't share a NIC: convert that bridge by hand.`));
+  }
+  const vl=names.filter(n=>{const v=vlanOf(n);return v&&!owner[n]&&(v.p==b||ports.includes(v.p))});
+  const ip=[];vl.forEach(n=>{const v=vlanOf(n);let nn=/\./.test(n)?'vlan'+v.id:n;if(nn!=n&&(names.includes(nn)||Object.values(ren).includes(nn)))nn=b+'v'+v.id;if(nn!=n)ren[n]=nn;ip.push(nn)});
+  const drB=new Set();
+  bs0.forEach((s,i)=>{const pl=[...ports,...ip].join(' '),o=i==0?[['ovs_type','OVSBridge'],...(pl?[['ovs_ports',pl]]:[])]:[];
+   s.o.forEach(([k,v])=>{if(k=='mtu')o.push(['ovs_mtu',v]);else if(k.startsWith('bridge-')){if(k!='bridge-ports')drB.add(k);if(k=='bridge-pvid'&&v.trim()!='1')wn.push(`${C(b)}: ${C('bridge-pvid '+v)} has no direct OVS option; untagged traffic on the uplink stays untagged.`)}else o.push([k,v])});
+   g.push([b,s.f,s.me,o,s.c])});
+  force.add(b);
+  ch.push(`${C(b)}: Linux bridge → ${C('OVSBridge')}${drB.size?`; dropped ${[...drB].map(C).join(', ')}`:''}${!aware&&ports.length?'. OVS handles VLAN tags on any bridge, so guest tags now work here too.':''}`);
+  if(tr)ch.push(`${C(b)}: ${C('bridge-vids')} → ${C('trunks='+tr)} on the uplink`);
+  if(!ports.length)ch.push(`${C(b)} has no uplink, so it stays internal-only. Its IP stays on the bridge (OVS gives each bridge an internal port of the same name).`);
+  vl.forEach(n=>{const v=vlanOf(n),nn=ren[n]||n;by(n).forEach((s,i)=>{const o=i==0?[['ovs_type','OVSIntPort'],['ovs_bridge',b],['ovs_options','tag='+v.id]]:[];
+    s.o.forEach(([k,vv])=>{if(k=='mtu')o.push(['ovs_mtu',vv]);else if(/^vlan-/.test(k)){if(k=='vlan-protocol'&&/ad/.test(vv))wn.push(`${C(n)} is QinQ (802.1ad). The OVS IntPort uses a normal 802.1Q tag; add ${C('ovs_extra set port '+nn+' vlan_mode=dot1q-tunnel')} if you need QinQ.`)}else o.push([k,vv])});
+    g.push([nn,s.f,s.me,o,s.c])});mem.add(n);force.add(nn);if(AUTO.has(n))AUTO.add(nn);
+   ch.push(`${C(n)} → OVS IntPort ${C(nn)} with ${C('tag='+v.id)}`)});
+  mem.forEach(x=>memberOf[x]=b);grp[b]=g}
+ if(!conv.length&&!bridges.length)wn.push('No Linux bridges found. Nothing to convert.');
+ const rk=Object.keys(ren);
+ const fix=o=>o.map(([k,v])=>{if(!HOOK.test(k)||!rk.length)return [k,v];let nv=v;rk.forEach(r=>{nv=nv.replace(new RegExp('(^|[^\\w.])'+r.replace(/\./g,'\\.')+'(?![\\w.])','g'),'$1'+ren[r])});if(nv!=v)ch.push(`Hook updated for the rename: ${C(k+' '+nv)}`);return [k,nv]});
+ const out=[],emitted=new Set(),gd=new Set();
+ const blk=(n,f,me,o,c)=>{let s='';if(!emitted.has(n)){emitted.add(n);if(AUTO.has(n)||force.has(n))s+=`auto ${n}\n`}s+=`iface ${n} ${f} ${me}\n`+fix(o).map(([k,v])=>`    ${k} ${v}`.trimEnd()+'\n').join('')+c.map(x=>x+'\n').join('');out.push(s)};
+ for(const s of IF){const b=memberOf[s.n];if(b){if(!gd.has(b)){gd.add(b);grp[b].forEach(x=>blk(...x))}continue}blk(s.n,s.f,s.me,s.o,s.c)}
+ const all=(TOP.length?TOP.join('\n')+'\n\n':'')+out.join('\n')+(SRC.length?'\n'+SRC.join('\n')+'\n':'');
+ if(conv.length)wn.push('Install <code>openvswitch-switch</code> <b>before</b> applying, while the node still has network.');
+ if(names.some(n=>any(n,'address')&&/^(eno|enp|eth|ens)/.test(n)&&!memberOf[n]))ch.push('Standalone NICs with their own IP were left as they are (no bridge, no OVS needed).');
+ return {txt:all,ch:[...new Set(ch)],wn:[...new Set(wn)]}}
+const GET={
+node:['On the node (shell or web console)',h=>`# Warn if the GUI has unapplied changes, then print the live config
+[ -f /etc/network/interfaces.new ] && echo "# WARNING: unapplied GUI changes in interfaces.new. Apply or revert them in the GUI first." >&2
+cat /etc/network/interfaces
+
+# Optional: what's actually up right now, to compare after converting
+ip -br link; ip -br addr`],
+mac:['Mac: copies straight to the clipboard',h=>`ssh ${h} 'cat /etc/network/interfaces' | pbcopy
+# then click the left box below and press Cmd+V`],
+linux:['Linux desktop: copies straight to the clipboard',h=>`ssh ${h} 'cat /etc/network/interfaces' | xclip -selection clipboard
+# Wayland: replace xclip ... with wl-copy
+# then click the left box below and press Ctrl+V`],
+win:['Windows PowerShell: copies straight to the clipboard',h=>`ssh ${h} 'cat /etc/network/interfaces' | Set-Clipboard
+# then click the left box below and press Ctrl+V`],
+file:['Save a copy to your machine',h=>`scp ${h}:/etc/network/interfaces ./interfaces-$(date +%F).txt
+# open the file, select all, paste below`]};
+let gsel='node';
+function drawGet(){const h=($('cvhost').value.trim()||'root@pve1').replace(/[^\w@.:\-\[\]]/g,'');
+ $('gtabs').innerHTML=Object.entries(GET).map(([k,v])=>`<button type="button" data-g="${k}" aria-pressed="${k==gsel}">${{node:'On the node',mac:'macOS',linux:'Linux',win:'Windows',file:'Save to file'}[k]}</button>`).join('');
+ $('gnote').textContent=GET[gsel][0];$('cvget').innerHTML=hl(GET[gsel][1](h))}
+$('gtabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b){gsel=b.dataset.g;drawGet()}});
+$('cvhost').addEventListener('input',drawGet);drawGet();
+function cvScript(cfg){if(!cfg.trim())return '# Paste a config above first.';
+ const ap=$('cvap').checked,to=Math.max(60,parseInt($('cvto').value)||300);
+ if(/^PVE_OVS_EOF$/m.test(cfg))return '# The config contains the line PVE_OVS_EOF, which would break the heredoc. Remove it first.';
+ const N=ap?6:5,body=cfg.replace(/\n+$/,'');
+ const head=String.raw`# ===== Linux -> OVS: backup + stage${ap?' + apply + validate':''} (run as root on the node) =====
+# Wrapped in ( ) so the whole paste is read first and nothing can close your shell.
+(
+hr()   { printf '\n\033[1;33m══════ %s ══════\033[0m\n' "$*"; }
+ok()   { printf '  \033[32m[ OK ]\033[0m %s\n' "$*"; }
+no()   { printf '  \033[31m[FAIL]\033[0m %s\n' "$*"; FAILS=$((FAILS+1)); }
+info() { printf '  [info] %s\n' "$*"; }
+FAILS=0
+TS=$(date +%F_%H%M%S); BK=/root/net-backups/pre-ovs-$TS
+
+hr "1/${N}  Backup  ($(hostname), $(date '+%F %T'))"
+mkdir -p "$BK" || { no "cannot create $BK, stopping"; exit 1; }
+cp -a /etc/network/interfaces "$BK/interfaces"
+if cmp -s /etc/network/interfaces "$BK/interfaces"; then
+  ok "interfaces saved: $(wc -l < "$BK/interfaces") lines, sha256 $(sha256sum "$BK/interfaces" | cut -c1-16)"
+else
+  no "backup does not match the original, stopping"; exit 1
+fi
+[ -f /etc/network/interfaces.new ] && cp -a /etc/network/interfaces.new "$BK/interfaces.new.before" \
+  && info "an unapplied interfaces.new existed; saved as interfaces.new.before"
+ip -br addr > "$BK/ip-addr.txt"; ip route > "$BK/ip-route.txt"; bridge link > "$BK/bridge-link.txt" 2>/dev/null
+ok "live state saved: ip-addr.txt, ip-route.txt, bridge-link.txt"
+ln -sfn "$BK" /root/net-backups/pre-ovs-latest && ok "pre-ovs-latest -> $BK"
+
+hr "2/${N}  Revert script"
+cat > "$BK/revert.sh" <<REVERT_EOF
+#!/bin/sh
+echo "══════ Reverting to $BK ══════"
+systemctl stop pve-net-rollback.timer 2>/dev/null
+cp -a "$BK/interfaces" /etc/network/interfaces && echo "  [ OK ] interfaces restored from backup"
+rm -f /etc/network/interfaces.new
+ifreload -a && echo "  [ OK ] ifreload -a finished" || echo "  [FAIL] ifreload -a reported errors"
+logger -t pve-ovs-revert "restored $BK/interfaces"
+echo "══════ Done. Check with: ip -br addr ══════"
+REVERT_EOF
+chmod +x "$BK/revert.sh"
+[ -x "$BK/revert.sh" ] && ok "revert script ready: $BK/revert.sh" || no "revert.sh is not executable"
+
+hr "3/${N}  Stage converted config"
+cat > /etc/network/interfaces.new <<'PVE_OVS_EOF'
+`;
+ const mid=String.raw`
+PVE_OVS_EOF
+[ -s /etc/network/interfaces.new ] \
+  && ok "interfaces.new written: $(wc -l < /etc/network/interfaces.new) lines, $(grep -c ovs_type /etc/network/interfaces.new) OVS stanzas" \
+  || no "interfaces.new is empty"
+cmp -s /etc/network/interfaces "$BK/interfaces" && ok "live config untouched so far" || no "live config changed unexpectedly"
+
+hr "4/${N}  Pre-flight"
+OVS=0
+if dpkg -s openvswitch-switch >/dev/null 2>&1; then
+  OVS=1
+  ok "openvswitch-switch installed: $(dpkg -s openvswitch-switch | awk '/^Version/{print $2}')"
+else
+  no "openvswitch-switch missing: run 'apt install openvswitch-switch' first"
+fi
+command -v ifreload >/dev/null 2>&1 && ok "ifupdown2 present" || no "ifreload not found (needs ifupdown2)"
+GW=$(awk '$1=="gateway"{print $2; exit}' /etc/network/interfaces.new)
+[ -n "$GW" ] && info "gateway in new config: $GW" || info "no gateway line in the new config"
+info "changes (backup -> new):"
+diff -u "$BK/interfaces" /etc/network/interfaces.new | sed 's/^/    /' | head -n 80
+`;
+ const apply=String.raw`
+hr "5/${N}  Apply  (auto-revert in ${to}s unless confirmed)"
+APPLIED=0
+if [ "$FAILS" -gt 0 ]; then
+  no "not applying: $FAILS pre-flight check(s) failed. Config is staged only."
+elif command -v pve-net-apply.sh >/dev/null 2>&1; then
+  info "using pve-net-apply.sh (type 'keep' when asked)"
+  pve-net-apply.sh --use-pending -t ${to} && APPLIED=1
+else
+  systemctl stop pve-net-rollback.timer 2>/dev/null
+  systemd-run --quiet --unit=pve-net-rollback --on-active=${to}s "$BK/revert.sh" \
+    && ok "auto-revert armed: fires in ${to}s" || no "could not arm the auto-revert timer"
+  cp -a /etc/network/interfaces.new /etc/network/interfaces && rm -f /etc/network/interfaces.new
+  ifreload -a && { ok "ifreload -a finished"; APPLIED=1; } || no "ifreload -a reported errors"
+  info "still have access? cancel the revert: systemctl stop pve-net-rollback.timer"
+fi
+
+hr "6/${N}  Validate"
+if ! grep -q ovs_type /etc/network/interfaces; then
+  info "live config is still the Linux one (not applied, or rolled back)"
+else
+  for br in $(awk '$1=="iface"{n=$2} $1=="ovs_type"&&$2=="OVSBridge"{print n}' /etc/network/interfaces); do
+    ip link show "$br" >/dev/null 2>&1 && ok "bridge $br exists" || no "bridge $br missing"
+  done
+  if command -v ovs-vsctl >/dev/null 2>&1; then info "ovs-vsctl show:"; ovs-vsctl show | sed 's/^/    /'; fi
+  info "addresses:"; ip -br addr | sed 's/^/    /'
+  ip route | grep -q '^default' \
+    && ok "default route: $(ip route | awk '/^default/{print $3" dev "$5; exit}')" \
+    || no "no default route"
+  if [ -n "$GW" ]; then
+    ping -c2 -W2 "$GW" >/dev/null 2>&1 && ok "gateway $GW answers ping" || no "gateway $GW does not answer ping"
+  fi
+fi
+`;
+ const stage=String.raw`
+hr "5/${N}  Next step"
+info "apply when ready (rolls back by itself if you lose access):"
+info "  pve-net-apply.sh --use-pending -t ${to}"
+`;
+ const tail=String.raw`
+hr "Summary"
+info "backup: $BK"
+info "revert: $BK/revert.sh   (or /root/net-backups/pre-ovs-latest/revert.sh)"
+if systemctl is-active --quiet pve-net-rollback.timer 2>/dev/null; then
+  LEFT=$(systemctl list-timers pve-net-rollback.timer --no-legend 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i=="left"){j=i-1; t=$j; while(j>2 && $(j-1) ~ /^[0-9]+(us|ms|s|min|h|d|w|y)$/){j--; t=$j" "t}; print t" left"; exit}}')
+  L=""; [ -n "$LEFT" ] && L=" ($LEFT)"
+  printf '\n  \033[1;36m[ACTION]\033[0m %s\n' "Auto-revert is counting down$L."
+  printf '  \033[1;36m[ACTION]\033[0m %s\n' "Network OK from a second session (GUI + gateway)? Keep it:"
+  printf '           \033[1m%s\033[0m\n' "systemctl stop pve-net-rollback.timer"
+  printf '  \033[1;36m[ACTION]\033[0m %s\n' "Something wrong? Do nothing (it reverts by itself) or revert now:"
+  printf '           \033[1m%s\033[0m\n\n' "$BK/revert.sh"
+fi
+if [ "$OVS" -eq 0 ]; then
+  printf '  \033[1;33m[TODO]\033[0m %s\n' "Run: apt update && apt install openvswitch-switch"
+  printf '  \033[1;33m[TODO]\033[0m %s\n' "Then apply the staged config: pve-net-apply.sh --use-pending -t ${to}"
+  info "(or paste this block again; it makes a fresh backup and re-stages)"
+fi
+if [ "$FAILS" -eq 0 ]; then ok "all checks passed"
+else printf '  \033[31m[FAIL]\033[0m %s check(s) failed. Read the lines above; revert with %s\n' "$FAILS" "$BK/revert.sh"; fi
+)`;
+ return head+body+mid+(ap?apply:stage)+tail}
+function runSh(){$('cvsh').innerHTML=hl(cvScript($('cvout').textContent))}
+$('cvap').addEventListener('change',runSh);$('cvto').addEventListener('input',runSh);
+function runCv(){const r=l2o($('cvin').value);$('cvout').textContent=r.txt;$('cvc').innerHTML=r.ch.map(x=>`<li>${x}</li>`).join('')||'<li>Nothing yet.</li>';$('cvw').innerHTML=r.wn.map(x=>`<li>${x}</li>`).join('')||'<li>No issues found.</li>';runSh()}
+$('cvin').addEventListener('input',runCv);
+$('cvex').addEventListener('click',()=>{$('cvin').value=LX_EX;runCv()});
+$('cvclr').addEventListener('click',()=>{$('cvin').value='';runCv();$('cvin').focus()});
+if(!$('cvin').value)$('cvin').value=LX_EX;runCv();
+
+/* bridge configs */
+const CFG=[
+['Basic bridge','The default install: one NIC, one bridge, host IP on the bridge.',`auto lo
+iface lo inet loopback
+
+iface eno1 inet manual
+
+auto vmbr0
+iface vmbr0 inet static
+    address 192.168.1.10/24
+    gateway 192.168.1.1
+    bridge-ports eno1
+    bridge-stp off
+    bridge-fd 0`,['Guests land on the same flat LAN as the host.','Move the IP off the bridge before adding VLANs, or management ends up untagged.']],
+['VLAN-aware bridge + management VLAN','One trunk uplink, per-guest VLAN tags, host reachable only on VLAN 10.',`auto vmbr0
+iface vmbr0 inet manual
+    bridge-ports eno1
+    bridge-stp off
+    bridge-fd 0
+    bridge-vlan-aware yes
+    bridge-vids 2-4094
+
+auto vmbr0.10
+iface vmbr0.10 inet static
+    address 10.0.10.5/24
+    gateway 10.0.10.1`,['The switch port must be a trunk carrying those VLANs.','Set the tag on each guest NIC (tag=20). Guests see untagged traffic.','Change this from a console or with pve-net-apply.sh: a typo here drops your SSH session.']],
+['LACP bond under the bridge','Two NICs as one link for bandwidth and failover.',`auto bond0
+iface bond0 inet manual
+    bond-slaves eno1 eno2
+    bond-miimon 100
+    bond-mode 802.3ad
+    bond-xmit-hash-policy layer3+4
+
+auto vmbr0
+iface vmbr0 inet manual
+    bridge-ports bond0
+    bridge-stp off
+    bridge-fd 0
+    bridge-vlan-aware yes
+    bridge-vids 2-4094`,['802.3ad needs a matching LAG on the switch. No managed switch? Use bond-mode active-backup.','Each single flow still tops out at one NIC\'s speed.']],
+['Internal bridge with NAT','Isolated lab network. Guests reach the internet through the host.',`auto vmbr1
+iface vmbr1 inet static
+    address 10.99.0.1/24
+    bridge-ports none
+    bridge-stp off
+    bridge-fd 0
+    post-up   echo 1 > /proc/sys/net/ipv4/ip_forward
+    post-up   iptables -t nat -A POSTROUTING -s 10.99.0.0/24 -o vmbr0 -j MASQUERADE
+    post-down iptables -t nat -D POSTROUTING -s 10.99.0.0/24 -o vmbr0 -j MASQUERADE`,['Good for malware labs: no path in from the LAN.','Guests need a static IP or a DHCP server on 10.99.0.0/24.','Drop the two MASQUERADE lines for a fully air-gapped segment.']],
+['Dedicated migration / cluster network','Keeps live-migration RAM copies and corosync off the guest LAN.',`auto eno3
+iface eno3 inet static
+    address 10.10.10.11/24
+    mtu 9000
+
+# /etc/pve/datacenter.cfg
+migration: secure,network=10.10.10.0/24`,['Corosync wants low latency, not bandwidth: give it a link that never saturates.','MTU 9000 only if every switch port in the path allows jumbo frames.']]
+];
+$('cfgs').innerHTML=CFG.map(([t,u,c,n])=>`<div class="card"><h3>${esc(t)}</h3><p class="use">${esc(u)}</p><pre>${esc(c)}</pre><ul>${n.map(x=>`<li>${esc(x)}</li>`).join('')}</ul></div>`).join('');
+
+/* service ports */
+const SVC=[['8006','TCP','Web GUI and REST API (pveproxy)','Admins, API clients'],['22','TCP','SSH','Admins; nodes to each other for cluster tasks'],['5900-5999','TCP','VNC console (websocket)','Browser consoles via the GUI'],['3128','TCP','SPICE proxy','SPICE remote-viewer clients'],['5405-5412','UDP','Corosync cluster traffic','Cluster nodes only'],['60000-60050','TCP','Live migration (insecure mode)','Cluster nodes only; secure mode tunnels over SSH'],['111','TCP/UDP','rpcbind','NFS storage; block from untrusted nets'],['25','TCP','Postfix (outbound mail)','Notifications; not needed inbound'],['85','TCP','pvedaemon','localhost only, by design'],['3300, 6789','TCP','Ceph monitors','Ceph nodes and clients'],['6800-7300','TCP','Ceph OSD / MGR / MDS','Ceph public and cluster networks'],['8007','TCP','Proxmox Backup Server GUI/API','PVE nodes sending backups']];
+$('svc').innerHTML=SVC.map(r=>`<tr>${r.map((x,i)=>`<td>${i==0?`<code>${esc(x)}</code>`:esc(x)}</td>`).join('')}</tr>`).join('');
+
+/* live vs reboot */
+const P={y:['p-ok','Live'],p:['p-warn','Partly'],n:['p-no','Brief outage']};
+const LV=[
+['Edit host bridges, bonds, IPs, VLAN subinterfaces','y','<code>ifreload -a</code>, GUI Apply Configuration, or <code>pve-net-apply.sh</code>'],
+['Move a VM NIC to another bridge or VLAN','y','<code>qm set ID --netN ...</code> or <code>pve-guest-renet.sh</code>. Keep the MAC in the string.'],
+['Change a VM NIC\'s firewall, rate limit, link up/down','y','<code>qm set</code>; applied to the running tap'],
+['Add or remove a VM NIC','y','<code>qm set ID --net1 ...</code> / <code>qm set ID --delete net1</code> (guest sees a hot-plugged card)'],
+['Change a VM NIC\'s model or MAC','p','Hot-unplug and re-plug. The guest sees a new card and may rename it or lose its static IP.'],
+['Change a VM NIC\'s trunks list','p','Saved in config, but you may need <code>bridge vlan add vid N dev tapIDi0</code> by hand'],
+['Move a container NIC / change its IP','y','<code>pct set ID --netN ...</code> or <code>pve-guest-renet.sh --ip</code>'],
+['Turn on VLAN-aware for a bridge with tagged guests','p','ifreload applies it, but guests already on <code>vmbr0vX</code> helpers need their NIC re-applied (renet with the same tag)'],
+['Move a VM to another node','y','<code>qm migrate ID node --online</code> or <code>pve-live-migrate.sh</code>'],
+['Move a container to another node','n','<code>pct migrate ID node --restart</code>: LXC can\'t copy live RAM, so it stops and starts (seconds)'],
+['Kernel or PVE upgrade','n','The node reboots, guests don\'t: migrate everything off with <code>pve-live-migrate.sh node --all</code>, reboot, migrate back']
+];
+$('lv').innerHTML=LV.map(([a,k,b])=>`<tr><td>${esc(a)}</td><td><span class="pill ${P[k][0]}">${P[k][1]}</span></td><td>${b}</td></tr>`).join('');
+
+/* builder */
+const JOBS={
+renet:{t:'Move a guest NIC',f:[['kind','Guest type','select',['VM','CT']],['id','Guest ID','number'],['nic','NIC number (netN)','number'],['bridge','Target bridge','text'],['vlan','VLAN tag (blank = none)','number'],['model','VM NIC model','select',['virtio','e1000','vmxnet3','rtl8139']],['mac','Current MAC (from qm config)','text'],['ip','CT IP (CIDR or dhcp)','text'],['bounce','Bounce link for DHCP (VM)','checkbox']]},
+mig:{t:'Migrate to another node',f:[['ids','Guest IDs (space-separated)','text'],['target','Target node','text'],['all','All running guests (evacuate)','checkbox'],['local','Copy local disks','checkbox'],['net','Migration network CIDR','text'],['skipct','Skip containers','checkbox']]},
+apply:{t:'Apply host network changes',f:[['timeout','Rollback after (seconds)','number'],['pending','Use GUI pending changes','checkbox']]}
+};
+const ST={renet:{kind:'VM',id:'101',nic:'0',bridge:'vmbr0',vlan:'30',model:'virtio',mac:'BC:24:11:6E:2A:01',ip:'',bounce:true},mig:{ids:'101 102',target:'pve2',all:false,local:false,net:'10.10.10.0/24',skipct:false},apply:{timeout:'120',pending:false}};
+let job='renet';
+const tabs=()=>Object.entries(JOBS).map(([k,v])=>`<button type="button" data-j="${k}" aria-pressed="${k==job}">${v.t}</button>`).join('');
+function form(){const p=ST[job];$('bf').innerHTML=JOBS[job].f.map(([k,l,t,o])=>{const id='f-'+job+'-'+k;
+ if(t=='select')return `<label for="${id}">${l}<select id="${id}" data-k="${k}">${o.map(x=>`<option${p[k]==x?' selected':''}>${x}</option>`).join('')}</select></label>`;
+ if(t=='checkbox')return `<label class="ck" for="${id}"><input type="checkbox" id="${id}" data-k="${k}"${p[k]?' checked':''}>${l}</label>`;
+ return `<label for="${id}">${l}<input type="${t}" id="${id}" data-k="${k}" value="${esc(p[k])}"${t=='number'?' min="0"':''}></label>`}).join('')}
+function cmds(){const p=ST[job],c=[],w=[];
+ if(job=='renet'){const vm=p.kind=='VM',cli=vm?'qm':'pct',v=p.vlan?p.vlan:'none';
+  let s=`pve-guest-renet.sh ${p.id} net${p.nic} ${p.bridge} ${v}`;if(vm&&p.bounce)s+=' --bounce';if(!vm&&p.ip)s+=` --ip ${p.ip}`;
+  c.push('# Script: reads the current NIC line, swaps bridge/tag, keeps MAC and options',s,'','# Raw command it runs');
+  const mac=p.mac||'XX:XX:XX:XX:XX:XX';let n=vm?`${p.model}=${mac},bridge=${p.bridge}`:`name=eth${p.nic},hwaddr=${mac},bridge=${p.bridge}`;
+  if(p.vlan)n+=`,tag=${p.vlan}`;if(!vm&&p.ip)n+=`,ip=${p.ip}`;
+  c.push(`${cli} config ${p.id} | grep ^net${p.nic}      # copy any extra options (firewall=1, rate=...)`,`${cli} set ${p.id} --net${p.nic} ${n}`);
+  if(vm&&p.bounce)c.push('',`# Bounce: guest sees cable unplug/replug and renews DHCP`,`${cli} set ${p.id} --net${p.nic} ${n},link_down=1 && sleep 3 && ${cli} set ${p.id} --net${p.nic} ${n}`);
+  c.push('','# Verify on the host',`bridge vlan show dev ${vm?'tap':'veth'}${p.id}i${p.nic}`,`${cli} pending ${p.id} | grep net${p.nic}      # "new net${p.nic}" here = not applied live`);
+  if(!p.mac)w.push('No MAC given: the raw command would generate a new one and the guest would see a different card. The script keeps it for you.');
+  if(p.vlan&&(+p.vlan<1||+p.vlan>4094))w.push('VLAN must be 1-4094.');
+  if(!vm&&p.bounce)w.push('Bounce is VM-only; containers get their IP via --ip.');
+ }
+ if(job=='mig'){let s=`pve-live-migrate.sh ${p.target} ${p.all?'--all':p.ids}`;if(p.local)s+=' --with-local-disks';if(p.net)s+=` --net ${p.net}`;if(p.skipct)s+=' --skip-cts';
+  c.push('# Preview first',s+' --dry-run','','# Then for real',s,'','# Raw commands, per guest');
+  const ids=p.all?['ID']:(p.ids.trim().split(/\s+/).filter(Boolean));
+  ids.forEach(i=>{let q=`qm migrate ${i} ${p.target} --online`;if(p.local)q+=' --with-local-disks';if(p.net)q+=` --migration_network ${p.net}`;c.push(q+'      # if VM')});
+  if(!p.skipct)c.push(`pct migrate ${ids[0]} ${p.target} --restart --timeout 120      # if CT (short restart)`);
+  c.push('','# Built-in alternative for a whole node',`pvenode migrateall ${p.target}${p.local?' --with-local-disks':''}`);
+  if(p.all)w.push('--all moves every running guest. Containers restart unless you tick Skip containers.');
+  if(!p.target)w.push('Target node is required.');
+ }
+ if(job=='apply'){let s='pve-net-apply.sh';if(p.timeout&&p.timeout!='120')s+=` -t ${p.timeout}`;if(p.pending)s+=' --use-pending';
+  c.push('# Run inside tmux so a dropped SSH session can\'t strand you','tmux new -s net',s,'','# What it does, step by step',
+  'cp -a /etc/network/interfaces /root/net-backups/interfaces.$(date +%F_%H%M%S)',p.pending?'cp -a /etc/network/interfaces.new /etc/network/interfaces':'# (edit /etc/network/interfaces)','ifreload -a -s          # syntax check','ifreload -a -n -v       # dry run',
+  `systemd-run --unit=pve-net-rollback --on-active=${p.timeout||120}s /bin/sh -c 'cp -a BACKUP /etc/network/interfaces && ifreload -a'`,'ifreload -a            # apply live','systemctl stop pve-net-rollback.timer      # only once you\'ve confirmed access');
+  if(+p.timeout<30)w.push('Under 30 seconds leaves little time to test from a second session.');
+ }
+ return [c.join('\n'),w.join(' ')]}
+function hl(t){return t.split('\n').map(l=>{const e=esc(l);if(l.startsWith('#'))return `<span class="c">${e}</span>`;const m=e.match(/^(.*?)(\s{2,}#.*)$/);return m?m[1]+`<span class="c">${m[2]}</span>`:e}).join('\n')}
+function upd(){const [o,w]=cmds();$('out').innerHTML=hl(o);$('wn').textContent=w}
+function setJ(j){job=j;$('btabs').innerHTML=tabs();form();upd()}
+$('btabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b)setJ(b.dataset.j)});
+$('bf').addEventListener('input',e=>{const k=e.target.dataset.k;if(!k)return;ST[job][k]=e.target.type=='checkbox'?e.target.checked:e.target.value;upd()});
+$('bf').addEventListener('submit',e=>e.preventDefault());
+
+/* scripts */
+const SC=[{"n": "pve-net-map.sh", "t": "see where every guest NIC is plugged in", "d": "Lists every VM and container NIC on the node with its bridge, VLAN, MAC, host-side port and link state. Run it before and after any change.", "c": "#!/usr/bin/env bash\n# pve-net-map.sh - show where every guest NIC on this node is plugged in.\n# The Proxmox version of \"docker network inspect\": one line per NIC with\n# its bridge, VLAN, MAC, host-side port and link state.\n#\n# Usage: pve-net-map.sh [bridge]   (optional filter, e.g. vmbr0)\nset -euo pipefail\nFILTER=${1:-}\n\nprintf '%-6s %-3s %-18s %-5s %-8s %-6s %-17s %-14s %s\\n' \\\n  ID TYP NAME NIC BRIDGE VLAN MAC HOST-PORT LINK\n\nrow() { # kind id conf\n  local kind=$1 id=$2 conf=$3 name prefix\n  if [[ $kind == vm ]]; then\n    name=$(sed -n '/^\\[/q; s/^name: //p' \"$conf\"); prefix=tap\n  else\n    name=$(sed -n '/^\\[/q; s/^hostname: //p' \"$conf\"); prefix=veth\n  fi\n  # only the live config: stop at the first [snapshot] section\n  sed -n '/^\\[/q; /^net[0-9]*:/p' \"$conf\" | while IFS= read -r line; do\n    local nic=${line%%:*} v=${line#*: } br tag mac port link\n    br=$(grep -oE 'bridge=[^,]+' <<<\"$v\" | cut -d= -f2)\n    tag=$(grep -oE '(^|,)tag=[^,]+' <<<\"$v\" | cut -d= -f2); tag=${tag:--}\n    mac=$(grep -oE '([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}' <<<\"$v\" | head -1)\n    [[ -n $FILTER && $br != \"$FILTER\" ]] && continue\n    port=\"${prefix}${id}i${nic#net}\"\n    if [[ -e /sys/class/net/$port ]]; then\n      link=$(cat \"/sys/class/net/$port/operstate\")\n      # firewall on? then the bridge port is fwprXpN, not the tap/veth\n      [[ -e /sys/class/net/fwpr${id}p${nic#net} ]] && port=\"fwpr${id}p${nic#net}\"\n    else\n      link=stopped\n    fi\n    [[ $v == *link_down=1* ]] && link=\"$link/admin-down\"\n    printf '%-6s %-3s %-18.18s %-5s %-8s %-6s %-17s %-14s %s\\n' \\\n      \"$id\" \"$kind\" \"$name\" \"$nic\" \"$br\" \"$tag\" \"$mac\" \"$port\" \"$link\"\n  done\n}\n\nshopt -s nullglob\nfor f in /etc/pve/qemu-server/*.conf; do id=${f##*/}; row vm \"${id%.conf}\" \"$f\"; done\nfor f in /etc/pve/lxc/*.conf;        do id=${f##*/}; row ct \"${id%.conf}\" \"$f\"; done\n"}, {"n": "pve-guest-renet.sh", "t": "move a running guest's NIC to another bridge or VLAN", "d": "The no-reboot equivalent of docker network disconnect + connect. Keeps the MAC and all other NIC options, refuses tags on SDN VNets, warns if the change ended up pending, and can bounce the link so the guest renews DHCP.", "c": "#!/usr/bin/env bash\n# pve-guest-renet.sh - move a running VM or container NIC to another\n# bridge and/or VLAN without rebooting it. The Proxmox version of\n# \"docker network disconnect + connect\".\n#\n# Keeps the MAC address and every other NIC option (model, firewall,\n# rate, queues, mtu), so the guest OS sees the same NIC.\n#\n# Usage: pve-guest-renet.sh <id> <netN> <bridge> [vlan|none] [options]\n#   --bounce        drop the link for 3s after the move so the guest's\n#                   DHCP client asks for a new lease (VMs only)\n#   --ip CIDR|dhcp  new IP for a container NIC (e.g. 10.0.30.5/24)\n#   --gw IP         new gateway for a container NIC\n#   --dry-run       print the command, change nothing\n#\n# Examples:\n#   pve-guest-renet.sh 101 net0 vmbr0 30 --bounce\n#   pve-guest-renet.sh 200 net0 vmbr1 none --ip dhcp\nset -euo pipefail\n\ndie()  { echo \"ERROR: $*\" >&2; exit 1; }\ninfo() { echo \"==> $*\"; }\n\n[[ $# -ge 3 ]] || { sed -n '2,19p' \"$0\"; exit 1; }\nID=$1 NIC=$2 BR=$3; shift 3\nTAG=\"\"\nif [[ $# -gt 0 && $1 != --* ]]; then TAG=$1; shift; fi\nBOUNCE=0 DRY=0 IP=\"\" GW=\"\"\nwhile [[ $# -gt 0 ]]; do\n  case $1 in\n    --bounce) BOUNCE=1; shift ;;\n    --dry-run) DRY=1; shift ;;\n    --ip) IP=${2:?}; shift 2 ;;\n    --gw) GW=${2:?}; shift 2 ;;\n    *) die \"unknown option: $1\" ;;\n  esac\ndone\n\n[[ $ID =~ ^[0-9]+$ ]] || die \"id must be numeric\"\n[[ $NIC =~ ^net[0-9]+$ ]] || die \"nic must look like net0\"\n[[ -z $TAG || $TAG == none || ( $TAG =~ ^[0-9]+$ && $TAG -ge 1 && $TAG -le 4094 ) ]] \\\n  || die \"vlan must be 1-4094 or 'none'\"\n\n# Which kind of guest, on this node?\nif [[ -f /etc/pve/qemu-server/$ID.conf ]]; then\n  KIND=vm; CLI=qm; HOSTIF_PREFIX=tap\nelif [[ -f /etc/pve/lxc/$ID.conf ]]; then\n  KIND=ct; CLI=pct; HOSTIF_PREFIX=veth\nelse\n  die \"guest $ID not found on this node (run this on the node that hosts it)\"\nfi\n[[ ($KIND == vm) || $BOUNCE -eq 0 ]] || die \"--bounce is for VMs; containers get IPs via --ip\"\n[[ ($KIND == ct) || ( -z $IP && -z $GW ) ]] || die \"--ip/--gw are container options; for a VM change the IP inside the guest\"\n\nCUR=$($CLI config \"$ID\" --current | sed -n \"s/^${NIC}: //p\")\n[[ -n $CUR ]] || die \"$ID has no $NIC\"\n\n# Target bridge checks\nip link show \"$BR\" type bridge >/dev/null 2>&1 || die \"bridge $BR does not exist on this node\"\nIS_VNET=0\ngrep -qE \"^vnet: *${BR}\\$\" /etc/pve/sdn/vnets.cfg 2>/dev/null && IS_VNET=1\nif [[ -n $TAG && $TAG != none ]]; then\n  [[ $IS_VNET -eq 0 ]] || die \"$BR is an SDN VNet; the VLAN comes from the VNet, so pass 'none'\"\n  if [[ $(cat \"/sys/class/net/$BR/bridge/vlan_filtering\" 2>/dev/null) != 1 ]]; then\n    echo \"WARNING: $BR is not VLAN-aware. Proxmox will build a ${BR}v${TAG} helper bridge.\"\n    echo \"         Works, but VLAN-aware bridges are cleaner (bridge-vlan-aware yes).\"\n  fi\nfi\n\n# Rebuild the NIC string: keep everything except the keys we're changing\nIFS=',' read -ra parts <<<\"$CUR\"\nout=()\nfor p in \"${parts[@]}\"; do\n  case $p in\n    bridge=*|tag=*) ;;\n    ip=*) [[ -n $IP ]] || out+=(\"$p\") ;;\n    gw=*) [[ -n $GW ]] || out+=(\"$p\") ;;\n    *) out+=(\"$p\") ;;\n  esac\ndone\nout+=(\"bridge=$BR\")\n[[ -n $TAG && $TAG != none ]] && out+=(\"tag=$TAG\")\n[[ -n $IP ]] && out+=(\"ip=$IP\")\n[[ -n $GW ]] && out+=(\"gw=$GW\")\nNEWNIC=$(IFS=','; echo \"${out[*]}\")\n\ninfo \"Guest:  $KIND $ID ($($CLI status \"$ID\"))\"\ninfo \"Before: $NIC: $CUR\"\ninfo \"After:  $NIC: $NEWNIC\"\nif [[ $DRY -eq 1 ]]; then\n  echo \"$CLI set $ID --$NIC '$NEWNIC'\"\n  exit 0\nfi\n\n$CLI set \"$ID\" --\"$NIC\" \"$NEWNIC\"\n\n# Did it hot-apply, or is it parked as a pending change?\nif $CLI pending \"$ID\" 2>/dev/null | grep -qE \"^new +${NIC}:\"; then\n  echo \"WARNING: change is PENDING, not live. Hotplug for network is probably off\"\n  echo \"         (VM: Options > Hotplug > Network). It applies at next full stop/start.\"\n  exit 2\nfi\n\nif [[ $BOUNCE -eq 1 ]]; then\n  info \"Bouncing link so the guest re-requests DHCP\"\n  $CLI set \"$ID\" --\"$NIC\" \"${NEWNIC},link_down=1\"\n  sleep 3\n  $CLI set \"$ID\" --\"$NIC\" \"$NEWNIC\"\nfi\n\n# Known quirk: a tag change can bring up a NIC that had link_down=1\nif [[ $NEWNIC == *link_down=1* ]]; then\n  echo \"NOTE: $NIC has link_down=1. A VLAN change can re-enable the link on some\"\n  echo \"      versions; check with: ip link show ${HOSTIF_PREFIX}${ID}i${NIC#net}\"\nfi\n\nN=${NIC#net}\ninfo \"Host side now:\"\nbridge link show | grep -E \"(${HOSTIF_PREFIX}${ID}i${N}|fwpr${ID}p${N})[@: ]\" || true\nbridge vlan show 2>/dev/null | grep -A2 -E \"(${HOSTIF_PREFIX}${ID}i${N}|fwpr${ID}p${N})( |$)\" || true\ninfo \"Done. If the VLAN changed subnets, the guest needs an IP in the new one.\"\n"}, {"n": "pve-net-apply.sh", "t": "apply host network changes with auto-rollback", "d": "Backs up the interfaces file, syntax-checks and dry-runs it, arms a systemd timer that restores the backup, then applies with ifreload. Type keep within the window or it rolls back on its own, even if your SSH session died.", "c": "#!/usr/bin/env bash\n# pve-net-apply.sh - apply /etc/network/interfaces changes live (no reboot)\n# with a dead-man's-switch rollback, like Cisco's \"reload in 5\".\n#\n#   1. backs up the current config\n#   2. syntax-checks and dry-runs the new one\n#   3. arms a systemd timer that restores the backup\n#   4. applies with ifreload -a\n#   5. you confirm you still have access, or it rolls back by itself\n#\n# Usage: pve-net-apply.sh [-t SECONDS] [--use-pending] [-y]\n#   -t SECONDS      rollback window (default 120)\n#   --use-pending   promote the GUI's interfaces.new before applying\n#   -y              skip the \"apply?\" prompt (you still must confirm after)\n#\n# Run it inside tmux or screen. If your SSH session drops, the timer\n# still fires and restores the old config.\nset -euo pipefail\n\nCFG=/etc/network/interfaces\nNEW=/etc/network/interfaces.new\nBKDIR=/root/net-backups\nUNIT=pve-net-rollback\nTIMEOUT=120\nUSE_PENDING=0\nASSUME_YES=0\n\ndie()  { echo \"ERROR: $*\" >&2; exit 1; }\ninfo() { echo \"==> $*\"; }\n\nwhile [[ $# -gt 0 ]]; do\n  case $1 in\n    -t) TIMEOUT=${2:?}; shift 2 ;;\n    --use-pending) USE_PENDING=1; shift ;;\n    -y) ASSUME_YES=1; shift ;;\n    -h|--help) sed -n '2,20p' \"$0\"; exit 0 ;;\n    *) die \"unknown option: $1\" ;;\n  esac\ndone\n\n[[ $EUID -eq 0 ]] || die \"run as root\"\ncommand -v ifreload >/dev/null || die \"ifreload not found (needs ifupdown2, the PVE 7+ default)\"\n[[ $TIMEOUT =~ ^[0-9]+$ ]] || die \"-t needs a number of seconds\"\n\nif [[ -z ${TMUX:-}${STY:-} ]]; then\n  echo \"WARNING: not inside tmux/screen. The rollback still works if SSH drops,\"\n  echo \"         but you'll lose this prompt.\"\nfi\n\n# 1. Back up\nmkdir -p \"$BKDIR\"\nBK=\"$BKDIR/interfaces.$(date +%F_%H%M%S)\"\ncp -a \"$CFG\" \"$BK\"\ninfo \"Backup saved: $BK\"\n\n# GUI edits land in interfaces.new until you press Apply Configuration\nif [[ -f $NEW ]]; then\n  if [[ $USE_PENDING -eq 1 ]]; then\n    info \"Promoting GUI pending changes (interfaces.new)\"\n    cp -a \"$NEW\" \"$CFG\"\n  else\n    echo \"NOTE: $NEW exists (unapplied GUI changes). Rerun with --use-pending to\"\n    echo \"      apply those, or delete it. Continuing with $CFG as-is.\"\n  fi\nfi\n\n# 2. Check\ninfo \"Diff (backup -> new):\"\ndiff -u \"$BK\" \"$CFG\" || true\ninfo \"Syntax check\"\nif ! ifreload -a -s; then\n  cp -a \"$BK\" \"$CFG\"\n  die \"syntax check failed; original config restored\"\nfi\ninfo \"Dry run (what ifreload would change)\"\nifreload -a -n -v 2>&1 | tail -n 40 || echo \"(dry run errored; some ifupdown2 builds have a --no-act bug, continuing)\"\n\nif [[ $ASSUME_YES -ne 1 ]]; then\n  read -rp \"Apply now? [y/N] \" a\n  [[ $a == [yY] ]] || { cp -a \"$BK\" \"$CFG\"; info \"Aborted, original restored\"; exit 0; }\nfi\n\n# 3. Arm the rollback timer (independent of this shell)\nsystemctl stop \"$UNIT.timer\" 2>/dev/null || true\nsystemctl reset-failed \"$UNIT.service\" \"$UNIT.timer\" 2>/dev/null || true\nsystemd-run --quiet --unit=\"$UNIT\" --on-active=\"${TIMEOUT}s\" \\\n  /bin/sh -c \"cp -a '$BK' '$CFG' && ifreload -a && logger -t $UNIT 'network config rolled back to $BK'\"\ninfo \"Rollback armed: fires in ${TIMEOUT}s unless you confirm\"\n\nrollback_now() {\n  systemctl stop \"$UNIT.timer\" 2>/dev/null || true\n  cp -a \"$BK\" \"$CFG\"\n  ifreload -a\n  info \"Rolled back to $BK\"\n}\n\n# 4. Apply\nif ! ifreload -a; then\n  echo \"ifreload reported errors; rolling back now\"\n  rollback_now\n  exit 1\nfi\n[[ -f $NEW && $USE_PENDING -eq 1 ]] && rm -f \"$NEW\"\ninfo \"Applied. Check from a SECOND session: ping the gateway, open https://<host>:8006\"\n\n# 5. Confirm\nans=\"\"\nread -t \"$TIMEOUT\" -rp \"Type 'keep' within ${TIMEOUT}s to keep the change: \" ans || true\necho\nif [[ $ans == keep ]]; then\n  systemctl stop \"$UNIT.timer\"\n  info \"Kept. Rollback disarmed. Backup stays at $BK\"\nelse\n  rollback_now\nfi\n"}, {"n": "pve-live-migrate.sh", "t": "move guests to another node without downtime", "d": "Checks the target node has every bridge the guest uses (the usual cause of failed live migrations), then live-migrates running VMs, restart-migrates containers, and handles --all for evacuating a node before a reboot.", "c": "#!/usr/bin/env bash\n# pve-live-migrate.sh - move guests to another cluster node without\n# shutting them down. Checks the target has the same bridges first,\n# since a missing bridge is the #1 reason a live migration fails at\n# the very end.\n#\n#   Running VM      -> qm migrate --online   (no downtime, RAM copied live)\n#   Stopped VM      -> qm migrate            (offline)\n#   Running CT      -> pct migrate --restart (LXC can't live-migrate: short restart)\n#   Stopped CT      -> pct migrate\n#\n# Usage: pve-live-migrate.sh <target-node> <id...|--all> [options]\n#   --all                 every running guest on this node (node evacuation)\n#   --with-local-disks    copy local disks too (VMs; slower)\n#   --net CIDR            use this subnet for migration traffic (VMs)\n#   --skip-cts            leave containers alone (no restarts at all)\n#   --dry-run             print the commands only\n#\n# Example: pve-live-migrate.sh pve2 101 102 --net 10.10.10.0/24\nset -euo pipefail\n\ndie()  { echo \"ERROR: $*\" >&2; exit 1; }\ninfo() { echo \"==> $*\"; }\n\n[[ $# -ge 2 ]] || { sed -n '2,20p' \"$0\"; exit 1; }\nTARGET=$1; shift\nALL=0 LOCAL=0 NET=\"\" SKIPCT=0 DRY=0 IDS=()\nwhile [[ $# -gt 0 ]]; do\n  case $1 in\n    --all) ALL=1; shift ;;\n    --with-local-disks) LOCAL=1; shift ;;\n    --net) NET=${2:?}; shift 2 ;;\n    --skip-cts) SKIPCT=1; shift ;;\n    --dry-run) DRY=1; shift ;;\n    [0-9]*) IDS+=(\"$1\"); shift ;;\n    *) die \"unknown option: $1\" ;;\n  esac\ndone\n\nSELF=$(hostname)\n[[ $TARGET != \"$SELF\" ]] || die \"target is this node\"\npvesh get /nodes --output-format json | grep -oE '\"node\":\"[^\"]+\"' | cut -d'\"' -f4 \\\n  | grep -qx \"$TARGET\" || die \"$TARGET is not a cluster member\"\npvesh get \"/nodes/$TARGET/status\" >/dev/null 2>&1 || die \"$TARGET is not reachable/online\"\n\nif [[ $ALL -eq 1 ]]; then\n  mapfile -t IDS < <(\n    qm list 2>/dev/null | awk '$3==\"running\"{print $1}'\n    pct list 2>/dev/null | awk '$2==\"running\"{print $1}'\n  )\nfi\n[[ ${#IDS[@]} -gt 0 ]] || die \"no guests selected\"\n\n# Bridges that exist on the target (plus SDN VNets, which exist cluster-wide)\nTBR=$(pvesh get \"/nodes/$TARGET/network\" --type any_bridge --output-format json \\\n       | grep -oE '\"iface\":\"[^\"]+\"' | cut -d'\"' -f4)\nVNETS=$(sed -n 's/^vnet: *//p' /etc/pve/sdn/vnets.cfg 2>/dev/null || true)\n\nbridges_of() { sed -n '/^\\[/q; s/^net[0-9]*:.*bridge=\\([^,]*\\).*/\\1/p' \"$1\" | sort -u; }\n\nrun() { echo \"+ $*\"; [[ $DRY -eq 1 ]] || \"$@\"; }\n\nFAILED=()\nfor ID in \"${IDS[@]}\"; do\n  if   [[ -f /etc/pve/qemu-server/$ID.conf ]]; then KIND=vm; CONF=/etc/pve/qemu-server/$ID.conf\n  elif [[ -f /etc/pve/lxc/$ID.conf ]];        then KIND=ct; CONF=/etc/pve/lxc/$ID.conf\n  else echo \"SKIP $ID: not on this node\"; FAILED+=(\"$ID\"); continue; fi\n\n  missing=\"\"\n  for b in $(bridges_of \"$CONF\"); do\n    grep -qx \"$b\" <<<\"$TBR\"$'\\n'\"$VNETS\" || missing+=\" $b\"\n  done\n  if [[ -n $missing ]]; then\n    echo \"SKIP $ID: bridge(s)$missing missing on $TARGET\"; FAILED+=(\"$ID\"); continue\n  fi\n\n  if [[ $KIND == vm ]]; then\n    STATE=$(qm status \"$ID\" | awk '{print $2}')\n    args=(qm migrate \"$ID\" \"$TARGET\")\n    [[ $STATE == running ]] && args+=(--online)\n    [[ $LOCAL -eq 1 ]] && args+=(--with-local-disks)\n    [[ -n $NET ]] && args+=(--migration_network \"$NET\")\n    info \"VM $ID ($STATE) -> $TARGET\"\n  else\n    STATE=$(pct status \"$ID\" | awk '{print $2}')\n    if [[ $STATE == running && $SKIPCT -eq 1 ]]; then echo \"SKIP CT $ID (--skip-cts)\"; continue; fi\n    args=(pct migrate \"$ID\" \"$TARGET\")\n    [[ $STATE == running ]] && args+=(--restart --timeout 120)\n    info \"CT $ID ($STATE) -> $TARGET$([[ $STATE == running ]] && echo '  [restart migration: brief downtime]')\"\n  fi\n  run \"${args[@]}\" || FAILED+=(\"$ID\")\ndone\n\necho\nif [[ ${#FAILED[@]} -eq 0 ]]; then info \"All done\"; else info \"Not migrated: ${FAILED[*]}\"; exit 1; fi\n"}];
+$('sl').innerHTML=SC.map((s,i)=>`<details class="sc"${i==0?' open':''}><summary><code>${esc(s.n)}</code> - ${esc(s.t)}</summary><div class="in"><p>${esc(s.d)}</p><div class="cmdh"><span class="c" style="font-size:14px">${s.c.split('\n').length} lines</span><button class="copy" type="button" data-copy="sc${i}">Copy</button></div><pre id="sc${i}">${esc(s.c)}</pre></div></details>`).join('');
+
+/* reference */
+const R1=[['Bridges, ports, state','ip -br link; bridge link show'],['VLANs per port','bridge vlan show'],['Where each guest NIC is plugged in','pve-net-map.sh'],['A guest\'s NIC lines','qm config 101 | grep ^net'],['Pending (not yet live) changes','qm pending 101'],['Interfaces file vs running state','ifquery -a -c'],['MAC table of a bridge','bridge fdb show br vmbr0'],['Bond / LACP health','cat /proc/net/bonding/bond0'],['Listening services','ss -tulpn']];
+const R2=[['Apply interfaces file','ifreload -a'],['Apply with auto-rollback','pve-net-apply.sh -t 120'],['VM NIC to VLAN 30','qm set 101 --net0 virtio=MAC,bridge=vmbr0,tag=30'],['CT NIC to new bridge + IP','pct set 200 --net0 name=eth0,hwaddr=MAC,bridge=vmbr1,ip=dhcp'],['Unplug VM cable','qm set 101 --net0 ...,link_down=1'],['Hot-add a NIC','qm set 101 --net1 virtio,bridge=vmbr1'],['Live-migrate a VM','qm migrate 101 pve2 --online'],['Evacuate a node','pvenode migrateall pve2'],['HA maintenance mode','ha-manager crm-command node-maintenance enable pve1'],['Apply SDN changes','pvesh set /cluster/sdn']];
+const row=([a,b])=>`<tr><td>${esc(a)}</td><td><code>${esc(b)}</code></td></tr>`;
+$('r1').innerHTML=R1.map(row).join('');$('r2').innerHTML=R2.map(row).join('');
+
+/* copy */
+document.addEventListener('click',async e=>{const b=e.target.closest('[data-copy]');if(!b)return;const el=$(b.dataset.copy);
+ try{await navigator.clipboard.writeText(el.textContent);b.textContent='Copied'}catch(_){const r=document.createRange();r.selectNodeContents(el);const s=getSelection();s.removeAllRanges();s.addRange(r);b.textContent='Selected, press Ctrl+C'}
+ setTimeout(()=>b.textContent='Copy',1800)});
+
+setJ(job);drawFlow();drawDev();
+}
+</script>
+<script type="module">const h=self.claude?.hot,$=i=>document.getElementById(i),v=e=>/checkbox|radio/.test(e.type)?e.checked:e.value,was={},t={},L=new Promise(r=>addEventListener('DOMContentLoaded',r)).then(()=>document.querySelectorAll('input,textarea,select').forEach(e=>{if(/^[cr]|-o/.test(e.type)||!/[^a-z](file|select-m.*|pass(wd|words?|code|phrase|port)?|pwd|[a-z]*(secret|token)|(api|private)[\W_]*keys?|cc(n.*)?|(credit|debit)?card(n.*)?|cv[vc]|security[\W_]*(code|num.*)|ssn|iban|pin(code)?|t?otp|(account|routing)[\W_]*n(um(ber)?|o)|one-time)[^a-z]/i.test(['',e.type,e.id,e.name,e.autocomplete,e.ariaLabel,e.placeholder,e.labels?.[0]?.textContent,''].join().replace(/[A-Z]+/g,c=>' '+c)))was[e.id]=v(e)}));let n=0;for(const x of['keydown','pointerdown'])addEventListener(x,e=>e.isTrusted&&(n=0),true);addEventListener('input',e=>{t[e.target.id]=1;h?.snapshot(()=>({_:Object.keys(t).filter(i=>i in was&&$(i)).map(i=>[i,was[i],v($(i))]),n:n+1}))},true);h?.ready(async d=>{await L;if((n=d.n|0)<9)d._?.forEach(([i,a,b])=>{const e=$(i),c=e&&v(e);if(e&&was[i]===a&&c!==b)if(b===!!b)e.click();else if(e.value=b,e.value!==b)e.value=c;else for(const x of['input','change'])e.dispatchEvent(new Event(x,{bubbles:true}))})})</script>
+</body>
+</html>
