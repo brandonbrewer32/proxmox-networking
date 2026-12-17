@@ -2,7 +2,7 @@
 
 A visual study guide to Proxmox VE networking. Open `index.html` in a browser; it's a single self-contained page. The four bash scripts in `scripts/` handle network changes without rebooting guests.
 
-**Live guide:** [brandonbrewer32.github.io/proxmox-networking][8]
+**Live guide:** [proxmox-networking][8]
 
 ![Proxmox host topology: guests, tap/veth ports, VLAN-aware bridge, LACP bond, switch trunk](screenshots/topology.png)
 
