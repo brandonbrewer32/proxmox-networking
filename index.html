@@ -311,7 +311,9 @@ ifreload -a
 systemctl stop pve-net-rollback.timer</pre>
 <p class="fk" style="margin-top:12px"><b>What the backup folder holds:</b> the original <code>interfaces</code> (and any unapplied <code>interfaces.new</code>), the live <code>ip addr</code>, <code>ip route</code> and <code>bridge link</code> output, and <code>revert.sh</code>. Reverting takes you back to the Linux bridge; OVS can stay installed unused.</p></div>
 </div>
-<details class="sc" style="margin-top:16px"><summary>What a good run prints (sample)</summary><div class="in"><p>Each step gets a numbered banner. Look for <code>[ OK ]</code> on every line and <code>all checks passed</code> at the end. Any <code>[FAIL]</code> is counted in the summary, and a pre-flight failure stops it from applying.</p><pre>══════ 1/6  Backup  (pve1, 2026-12-16 22:15:00) ══════
+<details class="sc" style="margin-top:16px"><summary>What a good run prints (sample)</summary><div class="in"><p>Each step gets a numbered banner. Look for <code>[ OK ]</code> on every line and <code>all checks passed</code> at the end. Any <code>[FAIL]</code> is counted in the summary, and a pre-flight failure stops it from applying.</p><pre>=========================================================
+
+══════ 1/6  Backup  (pve1, 2026-12-16 22:15:00) ══════
   [ OK ] interfaces saved: 38 lines, sha256 9158a7e28cf9a3b3
   [ OK ] live state saved: ip-addr.txt, ip-route.txt, bridge-link.txt
   [ OK ] pre-ovs-latest -&gt; /root/net-backups/pre-ovs-2026-12-16_221500
@@ -1021,6 +1023,7 @@ info() { printf '  [info] %s\n' "$*"; }
 FAILS=0
 TS=$(date +%F_%H%M%S); BK=/root/net-backups/pre-ovs-$TS
 
+printf '\n%s\n' "========================================================="
 hr "1/${N}  Backup  ($(hostname), $(date '+%F %T'))"
 mkdir -p "$BK" || { no "cannot create $BK, stopping"; exit 1; }
 cp -a /etc/network/interfaces "$BK/interfaces"
