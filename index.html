@@ -48,7 +48,7 @@ figcaption{font-size:14px;color:#bdbdbd;margin-top:10px;max-width:80ch}
 <h1>Proxmox networking, <span>drawn out</span></h1>
 <p>Every guest NIC is a port on a Linux bridge. Physical NICs (or a bond) are the bridge's uplink, VLAN tags are set per guest port, and almost all of it can be rewired while guests keep running.</p>
 </div>
-<div class="navwrap"><div class="w"><nav class="nav scroll"><a href="#ports">Port names</a><a href="#flows">Traffic flows</a><a href="#devices">Device types</a><a href="#configs">Bridge configs</a><a href="#iface">Interfaces options</a><a href="#convert">Linux → OVS</a><a href="#services">Service ports</a><a href="#live">Live or reboot</a><a href="#build">Command builder</a><a href="#scripts">Scripts</a><a href="#ref">Quick reference</a></nav></div></div>
+<div class="navwrap"><div class="w"><nav class="nav scroll"><a href="#ports">Port names</a><a href="#flows">Traffic flows</a><a href="#devices">Device types</a><a href="#configs">Bridge configs</a><a href="#iface">Interfaces options</a><a href="#convert">Linux ⇄ OVS</a><a href="#services">Service ports</a><a href="#live">Live or reboot</a><a href="#build">Command builder</a><a href="#scripts">Scripts</a><a href="#ref">Quick reference</a></nav></div></div>
 <div class="w">
 <figure>
 <svg class="dg hero" viewBox="0 0 800 430" role="img" aria-label="Five guests at the top connect through host-side ports to bridges. VM 101 uses tap101i0 with VLAN tag 20 on vmbr0. VM 102 has the firewall on, so its tap goes through fwbr102i0 and fwpr102p0 into vmbr0 with tag 30. Container 200 uses veth200i0 with tag 30. The host's management IP lives on vmbr0.10, VLAN 10. VM 103 sits on vmbr1, an internal bridge with no physical port. vmbr0's uplink is bond0, an LACP bond of eno1 and eno2, which runs to a switch trunk port.">
@@ -263,8 +263,9 @@ mark{background:var(--tint);color:inherit;border-radius:3px}
 .plan p{margin:0 0 6px}.plan pre{font-size:12.5px;padding:10px}
 </style>
 <section id="convert"><div class="w">
-<h2>Convert a Linux config to Open vSwitch</h2>
-<p class="lede">Paste your node's <code>/etc/network/interfaces</code> into the left box. The right side is the OVS version, rewritten as you type. Bridge names stay the same, so guest NIC configs (<code>bridge=vmbr0,tag=20</code>) need no changes.</p>
+<h2>Convert between Linux and Open vSwitch</h2>
+<div class="tabs" id="cvdir" role="group" aria-label="Conversion direction"><button type="button" data-v="l2o" aria-pressed="true">Linux → OVS</button><button type="button" data-v="o2l" aria-pressed="false">OVS → Linux</button></div>
+<p class="lede">Pick a direction, then paste your node's <code>/etc/network/interfaces</code> into the left box. The right side is the converted version, rewritten as you type. Bridge names stay the same either way, so guest NIC configs (<code>bridge=vmbr0,tag=20</code>) need no changes.</p>
 <style>
 .grab{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:16px 18px;margin:0 0 22px}
 .grab h3{margin-bottom:6px}.grab .row{display:flex;flex-wrap:wrap;gap:10px;align-items:center;margin:8px 0 14px}
@@ -280,9 +281,9 @@ mark{background:var(--tint);color:inherit;border-radius:3px}
 <pre id="cvget"></pre>
 </div>
 <div class="cv">
-<div><div class="cmdh"><label for="cvin" class="fk" style="margin:0"><b>Linux (current)</b></label><div class="cvb"><button class="copy" type="button" id="cvex">Load example</button><button class="copy" type="button" id="cvclr">Clear</button></div></div>
+<div><div class="cmdh"><label for="cvin" class="fk" style="margin:0" id="cvinl"><b>Linux (current)</b></label><div class="cvb"><button class="copy" type="button" id="cvex">Load example</button><button class="copy" type="button" id="cvclr">Clear</button></div></div>
 <textarea id="cvin" spellcheck="false" aria-label="Linux interfaces file"></textarea></div>
-<div><div class="cmdh"><span class="fk" style="margin:0"><b>Open vSwitch (converted)</b></span><button class="copy" type="button" data-copy="cvout">Copy</button></div>
+<div><div class="cmdh"><span class="fk" style="margin:0" id="cvoutl"><b>Open vSwitch (converted)</b></span><button class="copy" type="button" data-copy="cvout">Copy</button></div>
 <pre id="cvout" aria-live="polite"></pre></div>
 </div>
 <div class="notes">
@@ -351,19 +352,19 @@ systemctl stop pve-net-rollback.timer</pre>
   [ OK ] all checks passed</pre></div></details>
 <h3 style="margin-top:30px">Cut over without rebooting guests</h3>
 <ol class="plan">
-<li><div><p><b>Move guests off this node.</b> Running guests stay attached to the old Linux bridge until they restart, so empty the node first.</p><pre>pve-live-migrate.sh pve2 --all --dry-run
+<li><div><p><b>Move guests off this node.</b> Running guests stay attached to the old bridge until they restart, so empty the node first.</p><pre>pve-live-migrate.sh pve2 --all --dry-run
 pve-live-migrate.sh pve2 --all</pre></div></li>
-<li><div><p><b>Install OVS while the network still works.</b></p><pre>apt update && apt install openvswitch-switch</pre></div></li>
+<li><div><p id="cvp2t"><b>Install OVS while the network still works.</b></p><pre id="cvp2c">apt update && apt install openvswitch-switch</pre></div></li>
 <li><div><p><b>Stage the new config</b> as the pending file, so the current one stays untouched until you apply.</p><pre>nano /etc/network/interfaces.new     # paste the converted config</pre></div></li>
 <li><div><p><b>Apply with the rollback timer,</b> from tmux or the node's console. Give yourself a longer window for this one.</p><pre>tmux new -s ovs
 pve-net-apply.sh --use-pending -t 300</pre></div></li>
 <li><div><p><b>Check it from a second session</b> before typing <code>keep</code>.</p><pre>ovs-vsctl show                 # bridge, bond and IntPorts present
 ovs-appctl bond/show bond0     # both links enabled
 ping -c3 10.0.10.1             # gateway reachable from the mgmt IP</pre></div></li>
-<li><div><p><b>Bring the guests back.</b> They plug into the OVS bridge on arrival, tags and all.</p><pre># on pve2, list only the guests you moved in step 1
+<li><div><p><b>Bring the guests back.</b> They plug into the new bridge on arrival, tags and all.</p><pre># on pve2, list only the guests you moved in step 1
 pve-live-migrate.sh pve1 101 102 200</pre></div></li>
 </ol>
-<p class="fk" style="margin-top:14px">Single node with nowhere to migrate to? Apply the change, then restart each guest (<code>qm reboot ID</code>, <code>pct reboot ID</code>) so its NIC re-attaches to OVS.</p>
+<p class="fk" style="margin-top:14px">Single node with nowhere to migrate to? Apply the change, then restart each guest (<code>qm reboot ID</code>, <code>pct reboot ID</code>) so its NIC re-attaches to the new bridge.</p>
 </div></section>
 
 <section id="services"><div class="w">
@@ -1009,11 +1010,171 @@ function drawGet(){const h=($('cvhost').value.trim()||'root@pve1').replace(/[^\w
  $('gnote').textContent=GET[gsel][0];$('cvget').innerHTML=hl(GET[gsel][1](h))}
 $('gtabs').addEventListener('click',e=>{const b=e.target.closest('button');if(b){gsel=b.dataset.g;drawGet()}});
 $('cvhost').addEventListener('input',drawGet);drawGet();
+/* ovs -> linux converter */
+const OVS_EX=`auto lo
+iface lo inet loopback
+
+iface eno1 inet manual
+
+iface eno2 inet manual
+
+auto bond0
+iface bond0 inet manual
+    ovs_type OVSBond
+    ovs_bridge vmbr0
+    ovs_bonds eno1 eno2
+    ovs_options bond_mode=balance-tcp lacp=active other_config:lacp-time=fast
+
+auto vmbr0
+iface vmbr0 inet manual
+    ovs_type OVSBridge
+    ovs_ports bond0 vlan10 vlan20
+
+auto vlan10
+iface vlan10 inet static
+    ovs_type OVSIntPort
+    ovs_bridge vmbr0
+    ovs_options tag=10
+    address 10.0.10.5/24
+    gateway 10.0.10.1
+#management
+
+auto vlan20
+iface vlan20 inet static
+    ovs_type OVSIntPort
+    ovs_bridge vmbr0
+    ovs_options tag=20
+    address 10.0.20.5/24
+    post-up ip route add 10.9.0.0/24 via 10.0.20.254 dev vlan20
+
+auto vmbr1
+iface vmbr1 inet manual
+    ovs_type OVSBridge
+    ovs_ports lab0
+
+auto lab0
+iface lab0 inet static
+    ovs_type OVSIntPort
+    ovs_bridge vmbr1
+    address 10.99.0.1/24
+    post-up   iptables -t nat -A POSTROUTING -s 10.99.0.0/24 -o vlan10 -j MASQUERADE
+    post-down iptables -t nat -D POSTROUTING -s 10.99.0.0/24 -o vlan10 -j MASQUERADE
+
+source /etc/network/interfaces.d/*`;
+function parseIf(txt){const IF=[],AUTO=new Set(),SRC=[],TOP=[],ch=[];let cur=null;
+ for(const raw of txt.replace(/\r/g,'').split('\n')){const t=raw.trim();if(!t)continue;let m;
+  if(/^\s/.test(raw)&&cur){if(t[0]=='#'){cur.c.push(t);continue}m=t.match(/^(\S+)\s*(.*)$/);let k=m[1];if(!k.startsWith('ovs'))k=k.replace(/_/g,'-');cur.o.push([k,m[2]]);continue}
+  if(m=t.match(/^(auto|allow-\S+)\s+(.+)$/)){m[2].split(/\s+/).forEach(n=>AUTO.add(n));if(m[1]!='auto'&&!/^allow-(ovs|vmbr)/.test(m[1]))ch.push(`<code>${esc(m[1])}</code> lines treated as <code>auto</code>`);cur=null;continue}
+  if(m=t.match(/^iface\s+(\S+)\s+(inet6?)\s+(\S+)/)){cur={n:m[1],f:m[2],me:m[3],o:[],c:[]};IF.push(cur);continue}
+  if(/^source/.test(t)){SRC.push(t);cur=null;continue}
+  if(t[0]=='#'&&cur){cur.c.push(t);continue}
+  TOP.push(t);cur=null}
+ return {IF,AUTO,SRC,TOP,ch}}
+function o2l(txt){
+ const {IF,AUTO,SRC,TOP,ch}=parseIf(txt),wn=[];
+ if(!IF.length)return {txt:'',ch:[],wn:['Paste an interfaces file to convert.']};
+ const C=x=>`<code>${esc(x)}</code>`;
+ const by=n=>IF.filter(s=>s.n==n),has=n=>IF.some(s=>s.n==n);
+ const opt=(s,k)=>{const x=s&&s.o.find(o=>o[0]==k);return x?x[1]:null};
+ const any=(n,k)=>{for(const s of by(n)){const v=opt(s,k);if(v!=null)return v}return null};
+ const names=[...new Set(IF.map(s=>s.n))],typ=n=>any(n,'ovs_type');
+ const oo=n=>{const r={};(any(n,'ovs_options')||'').replace(/"/g,'').split(/\s+/).filter(Boolean).forEach(kv=>{const i=kv.indexOf('=');if(i>0)r[kv.slice(0,i).replace(/-/g,'_')]=kv.slice(i+1);else r[kv]=true});return r};
+ const plain=o=>o.filter(([k])=>!k.startsWith('ovs')).concat(o.filter(([k])=>k=='ovs_mtu').map(([,v])=>['mtu',v]));
+ const HK=/^(pre-up|up|post-up|pre-down|down|post-down)$/;
+ const bridges=names.filter(n=>typ(n)=='OVSBridge');
+ const rep={},pre={},ren={},skip=new Set(),force=new Set();
+ IF.filter(s=>opt(s,'ovs_extra')).forEach(s=>wn.push(`${C(s.n)}: dropped ${C('ovs_extra '+opt(s,'ovs_extra'))}. It has no Linux equivalent; redo it by hand if you still need it.`));
+ for(const b of bridges){
+  const listed=(any(b,'ovs_ports')||'').split(/\s+/).filter(Boolean),att=names.filter(n=>any(n,'ovs_bridge')==b);
+  att.filter(n=>!listed.includes(n)).forEach(n=>wn.push(`${C(n)} names ${C('ovs_bridge '+b)} but isn't in its ${C('ovs_ports')}, so OVS never attached it. Converted anyway; check it belongs on ${C(b)}.`));
+  const mem=[...new Set([...listed,...att])],ports=[],vids=new Set(),inband=[];let trunks='';
+  for(const m of mem){const t=typ(m),o=oo(m);
+   if(o.tag&&t!='OVSIntPort')wn.push(`${C(m)}: ${C('tag='+o.tag)} on a ${t||'port'} has no direct Linux equivalent (it would make the uplink an access port). Dropped.`);
+   if(o.trunks){trunks=o.trunks;}
+   if(t=='OVSBond'){const sl=(any(m,'ovs_bonds')||'').split(/\s+/).filter(Boolean),mode=o.bond_mode||'active-backup',lacp=o.lacp,bo=[['bond-slaves',sl.join(' ')],['bond-miimon','100']];
+    if(lacp=='active'||lacp=='passive'){bo.push(['bond-mode','802.3ad'],['bond-xmit-hash-policy',mode=='balance-tcp'?'layer3+4':'layer2+3']);if(/lacp-time=fast/.test(any(m,'ovs_options')||''))bo.push(['bond-lacp-rate','fast']);ch.push(`${C(m)}: ${C(mode+' lacp='+lacp)} → ${C('802.3ad')}. The switch LAG stays as it is.`)}
+    else if(mode=='balance-tcp'){bo.push(['bond-mode','802.3ad'],['bond-xmit-hash-policy','layer3+4']);wn.push(`${C(m)}: balance-tcp without ${C('lacp=active')} isn't valid in OVS. Set to 802.3ad; confirm the switch has an LACP LAG.`)}
+    else if(mode=='balance-slb'){bo.push(['bond-mode','active-backup']);wn.push(`${C(m)}: balance-slb has no Linux equivalent that works under a bridge without switch config. Set to active-backup (one link carries traffic, the other waits). If the switch supports LACP, change to 802.3ad for both links.`)}
+    else{bo.push(['bond-mode','active-backup']);ch.push(`${C(m)}: active-backup → ${C('bond-mode active-backup')}`)}
+    pre[m]=sl.filter(x=>!has(x));
+    by(m).forEach((s,i)=>{(rep[m]=rep[m]||[]).push([s.f,s.me,(i==0?bo:[]).concat(plain(s.o)),s.c])});
+    sl.filter(has).forEach(x=>{rep[x]=by(x).map(s=>[s.f,s.me,plain(s.o),s.c])});
+    ports.push(m);force.add(m)}
+   else if(t=='OVSIntPort'){const tag=o.tag;
+    if(tag){const lo=[['vlan-raw-device',b]];if(!new RegExp(tag+'$').test(m))lo.push(['vlan-id',tag]);
+     rep[m]=by(m).map((s,i)=>[s.f,s.me,(i==0?lo:[]).concat(plain(s.o)),s.c]);vids.add(+tag);force.add(m);
+     ch.push(`${C(m)}: IntPort ${C('tag='+tag)} → Linux VLAN ${C(m)} on ${C(b)} (same name, so hooks and firewall rules still match)`)}
+    else{inband.push(m);ren[m]=b;skip.add(m);ch.push(`${C(m)}: untagged IntPort → its IP moves onto ${C(b)} itself`)}}
+   else{if(t&&t!='OVSPort')wn.push(`${C(m)} has ${C('ovs_type '+t)}, which this converter doesn't know. Treated as a plain port.`);
+    if(has(m))rep[m]=by(m).map(s=>[s.f,'manual',plain(s.o).filter(([k])=>k!='address'&&k!='gateway'),s.c]);else pre[b]=(pre[b]||[]).concat(m);
+    ports.push(m);ch.push(`${C(m)}: OVSPort → bridge port`)}}
+  const tl=trunks?[...new Set([...trunks.split(',').filter(Boolean).map(Number),...vids])].sort((x,y)=>x-y):[],bv=trunks?tl.join(' '):'2-4094';if(trunks&&[...vids].some(v=>!trunks.split(',').map(Number).includes(v)))ch.push(`${C(b)}: added the host VLAN IntPort tags to ${C('bridge-vids')} so the host keeps those VLANs`);
+  if(trunks)ch.push(`${C(b)}: ${C('trunks='+trunks)} → ${C('bridge-vids '+bv)}`);
+  const bo=[['bridge-ports',ports.join(' ')||'none'],['bridge-stp','off'],['bridge-fd','0'],['bridge-vlan-aware','yes'],['bridge-vids',bv]];
+  const bs=by(b).map((s,i)=>[s.f,s.me,(i==0?bo:[]).concat(plain(s.o)),s.c]);
+  inband.forEach(m=>by(m).forEach(s=>{let x=bs.find(z=>z[0]==s.f);if(!x){x=[s.f,s.me,[],[]];bs.push(x)}
+   if(x[2].some(([k])=>k=='address'))wn.push(`${C(b)} already had an ${s.f} address and gets ${C(m)}'s too. Linux allows several; check that's what you want.`);
+   if(x[1]=='manual'&&s.me!='manual')x[1]=s.me;x[2]=x[2].concat(plain(s.o));x[3]=x[3].concat(s.c)}));
+  rep[b]=bs;force.add(b);
+  ch.push(`${C(b)}: OVSBridge → Linux bridge, VLAN-aware so guest tags keep working`)}
+ if(!bridges.length)wn.push('No OVS bridges found. Nothing to convert.');
+ const rk=Object.keys(ren);
+ const fix=o=>o.map(([k,v])=>{if(!HK.test(k)||!rk.length)return [k,v];let nv=v;rk.forEach(r=>{nv=nv.replace(new RegExp('(^|[^\\w.])'+r.replace(/\./g,'\\.')+'(?![\\w.])','g'),'$1'+ren[r])});if(nv!=v)ch.push(`Hook updated for the rename: ${C(k+' '+nv)}`);return [k,nv]});
+ const out=[],emitted=new Set();
+ const blk=(n,f,me,o,c)=>{let s='';if(!emitted.has(n)){emitted.add(n);if(AUTO.has(n)||force.has(n))s+=`auto ${n}\n`}s+=`iface ${n} ${f} ${me}\n`+fix(o).map(([k,v])=>`    ${k} ${v}`.trimEnd()+'\n').join('')+c.map(x=>x+'\n').join('');out.push(s)};
+ const done=new Set();
+ for(const s of IF){if(skip.has(s.n))continue;
+  if(rep[s.n]){if(done.has(s.n))continue;done.add(s.n);(pre[s.n]||[]).forEach(x=>{if(!emitted.has(x))blk(x,'inet','manual',[],[])});rep[s.n].forEach(r=>blk(s.n,...r));continue}
+  blk(s.n,s.f,s.me,s.o,s.c)}
+ const all=(TOP.length?TOP.join('\n')+'\n\n':'')+out.join('\n')+(SRC.length?'\n'+SRC.join('\n')+'\n':'');
+ if(bridges.length){wn.push('Each Linux bridge reuses its OVS bridge\'s name. If <code>ifreload</code> chokes on the type change, the auto-revert brings OVS back; then evacuate guests and reboot the node to apply the staged file cleanly.');
+  ch.push('<code>openvswitch-switch</code> can stay installed: with no OVS bridges configured it does nothing.')}
+ return {txt:all,ch:[...new Set(ch)],wn:[...new Set(wn)]}}
 function cvScript(cfg){if(!cfg.trim())return '# Paste a config above first.';
  const ap=$('cvap').checked,to=Math.max(60,parseInt($('cvto').value)||300);
  if(/^PVE_OVS_EOF$/m.test(cfg))return '# The config contains the line PVE_OVS_EOF, which would break the heredoc. Remove it first.';
- const N=ap?6:5,body=cfg.replace(/\n+$/,'');
- const head=String.raw`# ===== Linux -> OVS: backup + stage${ap?' + apply + validate':''} (run as root on the node) =====
+ const N=ap?6:5,body=cfg.replace(/\n+$/,''),isO=CVD=='o2l',tg=isO?'linux':'ovs';
+ const PF_L=String.raw`OVS=0
+if dpkg -s openvswitch-switch >/dev/null 2>&1; then
+  OVS=1
+  ok "openvswitch-switch installed: $(dpkg -s openvswitch-switch | awk '/^Version/{print $2}')"
+else
+  no "openvswitch-switch missing: run 'apt install openvswitch-switch' first"
+fi
+`;
+ const PF_O=String.raw`OVS=1
+command -v bridge >/dev/null 2>&1 && ok "iproute2 bridge tool present" || no "bridge command not found (iproute2)"
+grep -q ovs_type /etc/network/interfaces.new && no "interfaces.new still has ovs_type lines; conversion incomplete" || ok "no OVS stanzas left in the new config"
+`;
+ const VB_L=String.raw`if ! grep -q ovs_type /etc/network/interfaces; then
+  info "live config is still the Linux one (not applied, or rolled back)"
+else
+  for br in $(awk '$1=="iface"{n=$2} $1=="ovs_type"&&$2=="OVSBridge"{print n}' /etc/network/interfaces); do
+    ip link show "$br" >/dev/null 2>&1 && ok "bridge $br exists" || no "bridge $br missing"
+  done
+`;
+ const VB_O=String.raw`if grep -q ovs_type /etc/network/interfaces; then
+  info "live config is still the OVS one (not applied, or rolled back)"
+else
+  for br in $(awk '$1=="iface"{n=$2} $1=="bridge-ports"{print n}' /etc/network/interfaces); do
+    [ -d "/sys/class/net/$br/bridge" ] && ok "Linux bridge $br is up" || no "Linux bridge $br missing"
+    if command -v ovs-vsctl >/dev/null 2>&1 && ovs-vsctl br-exists "$br" 2>/dev/null; then
+      no "an OVS bridge named $br still exists: run 'ovs-vsctl del-br $br && ifreload -a'"
+    fi
+  done
+  info "bridge ports:"; bridge link | sed 's/^/    /'
+`;
+ const TD_L=String.raw`if [ "$OVS" -eq 0 ]; then
+  printf '  \033[1;33m[TODO]\033[0m %s\n' "Run: apt update && apt install openvswitch-switch"
+  printf '  \033[1;33m[TODO]\033[0m %s\n' "Then apply the staged config: pve-net-apply.sh --use-pending -t ${to}"
+  info "(or paste this block again; it makes a fresh backup and re-stages)"
+fi
+`;
+ const TD_O=String.raw`if [ "$FAILS" -eq 0 ] && ! grep -q ovs_type /etc/network/interfaces; then
+  info "optional, once you're happy: apt remove openvswitch-switch"
+fi
+`;
+ const head=String.raw`# ===== ${isO?'OVS -> Linux':'Linux -> OVS'}: backup + stage${ap?' + apply + validate':''} (run as root on the node) =====
 # Wrapped in ( ) so the whole paste is read first and nothing can close your shell.
 (
 hr()   { printf '\n\033[1;33m══════ %s ══════\033[0m\n' "$*"; }
@@ -1021,7 +1182,7 @@ ok()   { printf '  \033[32m[ OK ]\033[0m %s\n' "$*"; }
 no()   { printf '  \033[31m[FAIL]\033[0m %s\n' "$*"; FAILS=$((FAILS+1)); }
 info() { printf '  [info] %s\n' "$*"; }
 FAILS=0
-TS=$(date +%F_%H%M%S); BK=/root/net-backups/pre-ovs-$TS
+TS=$(date +%F_%H%M%S); BK=/root/net-backups/pre-${tg}-$TS
 
 printf '\n%s\n' "========================================================="
 hr "1/${N}  Backup  ($(hostname), $(date '+%F %T'))"
@@ -1036,7 +1197,7 @@ fi
   && info "an unapplied interfaces.new existed; saved as interfaces.new.before"
 ip -br addr > "$BK/ip-addr.txt"; ip route > "$BK/ip-route.txt"; bridge link > "$BK/bridge-link.txt" 2>/dev/null
 ok "live state saved: ip-addr.txt, ip-route.txt, bridge-link.txt"
-ln -sfn "$BK" /root/net-backups/pre-ovs-latest && ok "pre-ovs-latest -> $BK"
+ln -sfn "$BK" /root/net-backups/pre-${tg}-latest && ok "pre-${tg}-latest -> $BK"
 
 hr "2/${N}  Revert script"
 cat > "$BK/revert.sh" <<REVERT_EOF
@@ -1058,19 +1219,12 @@ cat > /etc/network/interfaces.new <<'PVE_OVS_EOF'
  const mid=String.raw`
 PVE_OVS_EOF
 [ -s /etc/network/interfaces.new ] \
-  && ok "interfaces.new written: $(wc -l < /etc/network/interfaces.new) lines, $(grep -c ovs_type /etc/network/interfaces.new) OVS stanzas" \
+  && ok "interfaces.new written: $(wc -l < /etc/network/interfaces.new) lines, ${isO?'$(grep -c bridge-ports /etc/network/interfaces.new) Linux bridges':'$(grep -c ovs_type /etc/network/interfaces.new) OVS stanzas'}" \
   || no "interfaces.new is empty"
 cmp -s /etc/network/interfaces "$BK/interfaces" && ok "live config untouched so far" || no "live config changed unexpectedly"
 
 hr "4/${N}  Pre-flight"
-OVS=0
-if dpkg -s openvswitch-switch >/dev/null 2>&1; then
-  OVS=1
-  ok "openvswitch-switch installed: $(dpkg -s openvswitch-switch | awk '/^Version/{print $2}')"
-else
-  no "openvswitch-switch missing: run 'apt install openvswitch-switch' first"
-fi
-command -v ifreload >/dev/null 2>&1 && ok "ifupdown2 present" || no "ifreload not found (needs ifupdown2)"
+${isO?PF_O:PF_L}command -v ifreload >/dev/null 2>&1 && ok "ifupdown2 present" || no "ifreload not found (needs ifupdown2)"
 GW=$(awk '$1=="gateway"{print $2; exit}' /etc/network/interfaces.new)
 [ -n "$GW" ] && info "gateway in new config: $GW" || info "no gateway line in the new config"
 info "changes (backup -> new):"
@@ -1094,13 +1248,7 @@ else
 fi
 
 hr "6/${N}  Validate"
-if ! grep -q ovs_type /etc/network/interfaces; then
-  info "live config is still the Linux one (not applied, or rolled back)"
-else
-  for br in $(awk '$1=="iface"{n=$2} $1=="ovs_type"&&$2=="OVSBridge"{print n}' /etc/network/interfaces); do
-    ip link show "$br" >/dev/null 2>&1 && ok "bridge $br exists" || no "bridge $br missing"
-  done
-  if command -v ovs-vsctl >/dev/null 2>&1; then info "ovs-vsctl show:"; ovs-vsctl show | sed 's/^/    /'; fi
+${isO?VB_O:VB_L}  if command -v ovs-vsctl >/dev/null 2>&1; then info "ovs-vsctl show:"; ovs-vsctl show | sed 's/^/    /'; fi
   info "addresses:"; ip -br addr | sed 's/^/    /'
   ip route | grep -q '^default' \
     && ok "default route: $(ip route | awk '/^default/{print $3" dev "$5; exit}')" \
@@ -1118,7 +1266,7 @@ info "  pve-net-apply.sh --use-pending -t ${to}"
  const tail=String.raw`
 hr "Summary"
 info "backup: $BK"
-info "revert: $BK/revert.sh   (or /root/net-backups/pre-ovs-latest/revert.sh)"
+info "revert: $BK/revert.sh   (or /root/net-backups/pre-${tg}-latest/revert.sh)"
 if systemctl is-active --quiet pve-net-rollback.timer 2>/dev/null; then
   LEFT=$(systemctl list-timers pve-net-rollback.timer --no-legend 2>/dev/null | awk '{for(i=2;i<=NF;i++) if($i=="left"){j=i-1; t=$j; while(j>2 && $(j-1) ~ /^[0-9]+(us|ms|s|min|h|d|w|y)$/){j--; t=$j" "t}; print t" left"; exit}}')
   L=""; [ -n "$LEFT" ] && L=" ($LEFT)"
@@ -1128,20 +1276,38 @@ if systemctl is-active --quiet pve-net-rollback.timer 2>/dev/null; then
   printf '  \033[1;36m[ACTION]\033[0m %s\n' "Something wrong? Do nothing (it reverts by itself) or revert now:"
   printf '           \033[1m%s\033[0m\n\n' "$BK/revert.sh"
 fi
-if [ "$OVS" -eq 0 ]; then
-  printf '  \033[1;33m[TODO]\033[0m %s\n' "Run: apt update && apt install openvswitch-switch"
-  printf '  \033[1;33m[TODO]\033[0m %s\n' "Then apply the staged config: pve-net-apply.sh --use-pending -t ${to}"
-  info "(or paste this block again; it makes a fresh backup and re-stages)"
-fi
-if [ "$FAILS" -eq 0 ]; then ok "all checks passed"
+${isO?TD_O:TD_L}if [ "$FAILS" -eq 0 ]; then ok "all checks passed"
 else printf '  \033[31m[FAIL]\033[0m %s check(s) failed. Read the lines above; revert with %s\n' "$FAILS" "$BK/revert.sh"; fi
 )`;
  return head+body+mid+(ap?apply:stage)+tail}
-function runSh(){$('cvsh').innerHTML=hl(cvScript($('cvout').textContent))}
+let CVD='l2o';
+function runSh(){$('cvsh').innerHTML=hl(cvScript($('cvout').textContent));const tg=CVD=='o2l'?'linux':'ovs';
+ $('cvrv').innerHTML=hl(`# Newest backup (runs the revert.sh saved by the paste block)
+/root/net-backups/pre-${tg}-latest/revert.sh
+
+# List every backup, then revert to a specific one
+ls -1d /root/net-backups/pre-${tg}-*
+/root/net-backups/pre-${tg}-2026-12-16_221500/revert.sh
+
+# By hand, if the script is gone
+cp -a /root/net-backups/pre-${tg}-latest/interfaces /etc/network/interfaces
+rm -f /etc/network/interfaces.new
+ifreload -a
+
+# Cancel a pending auto-revert once you've confirmed access
+systemctl stop pve-net-rollback.timer`)}
 $('cvap').addEventListener('change',runSh);$('cvto').addEventListener('input',runSh);
-function runCv(){const r=l2o($('cvin').value);$('cvout').textContent=r.txt;$('cvc').innerHTML=r.ch.map(x=>`<li>${x}</li>`).join('')||'<li>Nothing yet.</li>';$('cvw').innerHTML=r.wn.map(x=>`<li>${x}</li>`).join('')||'<li>No issues found.</li>';runSh()}
+function runCv(){const r=(CVD=='o2l'?o2l:l2o)($('cvin').value);$('cvout').textContent=r.txt;$('cvc').innerHTML=r.ch.map(x=>`<li>${x}</li>`).join('')||'<li>Nothing yet.</li>';$('cvw').innerHTML=r.wn.map(x=>`<li>${x}</li>`).join('')||'<li>No issues found.</li>';runSh()}
 $('cvin').addEventListener('input',runCv);
-$('cvex').addEventListener('click',()=>{$('cvin').value=LX_EX;runCv()});
+$('cvex').addEventListener('click',()=>{$('cvin').value=CVD=='o2l'?OVS_EX:LX_EX;runCv()});
+const CVL={l2o:['Linux (current)','Open vSwitch (converted)','Linux interfaces file','<b>Install OVS while the network still works.</b>','apt update && apt install openvswitch-switch'],
+ o2l:['Open vSwitch (current)','Linux (converted)','OVS interfaces file','<b>Nothing to install.</b> Linux bridges, bonds and VLANs are built into the kernel; OVS can stay installed until you\'re sure.','# no package needed']};
+function setDir(d){const prev=$('cvin').value.trim(),wasEx=!prev||prev==LX_EX.trim()||prev==OVS_EX.trim();CVD=d;
+ $('cvdir').querySelectorAll('button').forEach(b=>b.setAttribute('aria-pressed',b.dataset.v==d));
+ const L=CVL[d];$('cvinl').innerHTML=`<b>${L[0]}</b>`;$('cvoutl').innerHTML=`<b>${L[1]}</b>`;$('cvin').setAttribute('aria-label',L[2]);
+ $('cvp2t').innerHTML=L[3];$('cvp2c').textContent=L[4];
+ if(wasEx)$('cvin').value=d=='o2l'?OVS_EX:LX_EX;runCv()}
+$('cvdir').addEventListener('click',e=>{const b=e.target.closest('button');if(b)setDir(b.dataset.v)});
 $('cvclr').addEventListener('click',()=>{$('cvin').value='';runCv();$('cvin').focus()});
 if(!$('cvin').value)$('cvin').value=LX_EX;runCv();
 

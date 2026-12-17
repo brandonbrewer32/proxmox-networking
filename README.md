@@ -13,7 +13,7 @@ A visual study guide to Proxmox VE networking. Open `index.html` in a browser; i
 - **Device types:** the six entries in **System › Network › Create** (Linux Bridge, Bond, VLAN; OVS Bridge, Bond, IntPort) with a diagram, config and inspect commands for each, plus a Linux vs OVS comparison.
 - **Bridge configs:** five copy-ready `/etc/network/interfaces` layouts.
 - **Interfaces options:** every common option in `/etc/network/interfaces`, filterable, with an example per group.
-- **Linux → OVS converter:** paste your config, get the OVS version, a change list, warnings, and a copy-paste install block that backs up first, validates each step and writes a `revert.sh`.
+- **Linux ⇄ OVS converter:** convert either direction. Paste your config, get the other version, a change list, warnings, and a copy-paste install block that backs up first, validates each step and writes a `revert.sh`.
 - **Service ports, live-or-reboot table, command builder and quick reference.**
 
 ## Screenshots
@@ -30,7 +30,7 @@ A visual study guide to Proxmox VE networking. Open `index.html` in a browser; i
 
 ![OVS bridge diagram showing the upcall to ovs-vswitchd](screenshots/device-types.png)
 
-**Linux → OVS converter:** paste on the left, OVS config on the right
+**Linux ⇄ OVS converter:** pick a direction, paste on the left, converted config on the right
 
 ![Converter with Linux config input and OVS output](screenshots/converter.png)
 
